@@ -1,0 +1,1785 @@
+import SwiftUI
+import UIKit
+
+/// 公式アプリと同じ5タブ構成。動画ページは全面表示し、
+/// 閉じるとフローティングミニプレーヤーになる。
+struct RootView: View {
+    @StateObject private var session = PlaybackSession()
+    /// ショートカット（App Intents）からの操作の受け口
+    @ObservedObject private var shortcutCenter =
+        MusicShortcutCenter.shared
+    @State private var selectedTab = 0
+    @State private var previousTab = 0
+    @State private var showCreateSheet = false
+    /// Music専用UI表示中か（ホーム左上ロゴで切替）。
+    /// 起動時は設定→表示の「起動画面」に従う
+    @State private var musicMode = Settings.startScreenIsMusic
+    /// 一度でもMusicを開いたら階層に残す（キュー再生の次曲送りを
+    /// 通常UIへ戻っても続けるため。表示はopacityで切り替える）。
+    /// 起動画面がMusicの時は最初から開いた扱いにする
+    @State private var musicOpened = Settings.startScreenIsMusic
+    /// 一度でもYTLiteを開いたら階層に残す（musicOpenedの
+    /// 対称形）。起動画面がMusicの時は、初回切替まで
+    /// YTLite各タブの中身を作らず、裏での取得を避ける
+    @State private var ytliteOpened =
+        !Settings.startScreenIsMusic
+    /// Musicのナビゲーション状態だけを購読する（タブ選択・
+    /// 詳細表示をタブバーへ反映するため）。検索入力や再生画面
+    /// プルでRoot全体が再評価されないよう、MusicState全体は
+    /// 購読しない入れ物として保持する
+    @StateObject private var musicNav: MusicNavigationState
+    /// Musicの共有状態（タブ中身と再生バー等で共有）
+    @State private var musicState: MusicState
+
+    init() {
+        let nav = MusicNavigationState()
+        _musicNav = StateObject(wrappedValue: nav)
+        _musicState = State(initialValue: MusicState(nav: nav))
+    }
+    /// 現在タブ再タップで増える信号（各タブが最上部へスクロール）
+    @State private var scrollTopSignals = [0, 0, 0, 0, 0]
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(Settings.liquidGlassKey) private var liquidGlass = true
+    /// Music⇔YTLite切替アニメーション（設定→表示→フィードと起動）
+    @AppStorage(Settings.modeSwitchAnimationKey)
+    private var modeSwitchAnimation = "fade"
+    /// 切替アニメーションの進行度（0→1）と方向
+    /// （Musicへ=+1、YTLiteへ=-1）
+    @State private var modeSwitchPhase: CGFloat = 1
+    /// マイページタブのアカウントアイコンURL（全デザイン共通。
+    /// アカウント取得時に更新され、次回起動時も保持分を出す）
+    @AppStorage(Settings.accountAvatarURLKey)
+    private var accountAvatarURLString = ""
+    /// 通信量HUD（設定→診断）。最前面に重ねる
+    @AppStorage(Settings.trafficHUDEnabledKey)
+    private var trafficHUDEnabled = false
+    @AppStorage(Settings.requestTickerEnabledKey)
+    private var requestTickerEnabled = false
+    /// システムタブバー用に円形へ切り抜いたアカウント画像。
+    /// tabItemは任意のビューをそのまま出せないため、
+    /// 画像として渡す（自前タブバーはAvatarViewで直接出す）
+    @State private var accountAvatarImage: UIImage?
+    @Environment(\.colorScheme) private var colorScheme
+    /// 自前タブバー（従来型／公式風）の実測高さ
+    /// （ショート画面・マイページ・ミニプレーヤーの下端余白に使う）
+    @State private var customTabBarHeight: CGFloat = 42
+    /// 公式風タブバーのタップ確定の重複防止。タップは
+    /// Button、スライド確定はDragGestureで受けるため、
+    /// 小さく滑らせて離すと両方が同じタブで発火し得る
+    @State private var lastCustomTabTapIndex = -1
+    @State private var lastCustomTabTapAt = Date.distantPast
+
+    /// 公式風タブバーが実際に使えるか（Liquid Glass設定で
+    /// iOS 26のみ。タブバー以外は通常のLiquid Glass）
+    private var useOfficialTabBar: Bool {
+        #if compiler(>=6.2)
+        if liquidGlass, #available(iOS 26.0, *) {
+            return true
+        }
+        #endif
+        return false
+    }
+
+    /// iOS 26で既存デザイン／公式風の時、システムの浮遊
+    /// カプセル型タブバーを隠して自前タブバーに替える。
+    /// 既存はtoolbarBackgroundを不透明にしても形が戻らず、
+    /// 公式風はシステム側のtintを濃くできないため。
+    private var useCustomTabBar: Bool {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            return !liquidGlass || useOfficialTabBar
+        }
+        #endif
+        return false
+    }
+
+    /// Tab API（タブの表示／非表示切替）が使えるか。
+    /// 使える場合はYTLite 5タブとMusic 3タブを同じ
+    /// システムTabViewに持ち、Music表示中はボタンだけを
+    /// 切り替える。iOS 17では従来通りMusicを重ねて表示し、
+    /// ボタンは従来型タブバーで切り替える
+    private var modernTabs: Bool {
+        if #available(iOS 18.0, *) {
+            return true
+        }
+        return false
+    }
+
+    /// 自前タブバーを敷くか（既存／公式風、または
+    /// iOS 17でMusic表示中）
+    private var showCustomBar: Bool {
+        useCustomTabBar || (musicMode && !modernTabs)
+    }
+
+    /// 通常Liquid Glassのシステムタブバーが実際に表示されるか
+    /// （iOS 26で通常Liquid Glass設定の時だけ）。この時だけ
+    /// タブバーのラベル文字を消してアイコンのみにする。
+    /// 公式風・既存の自前タブバーと旧iOSのシステムタブバーは
+    /// 対象外（公式風は自前側でラベル無し、既存はラベル付き）
+    private var isLiquidGlassTabBar: Bool {
+        #if compiler(>=6.2)
+        if liquidGlass, !useOfficialTabBar,
+           #available(iOS 26.0, *) {
+            return true
+        }
+        #endif
+        return false
+    }
+
+    /// 浮遊タブバー（通常／公式風）時だけ、ショート下端と
+    /// タブバーの間に空ける隙間。シークバーがタブバーに近すぎて
+    /// 掴みにくいため。既存デザイン・旧iOSでは従来通り0
+    private var shortsTabBarGap: CGFloat {
+        #if compiler(>=6.2)
+        if liquidGlass, #available(iOS 26.0, *) {
+            return 10
+        }
+        #endif
+        return 0
+    }
+
+    /// TabViewの選択。0〜4がYTLite、5〜7がMusic
+    /// （ホーム／探す／ライブラリ）。Music表示中は
+    /// YTLite側タブを隠してMusic側だけを見せるため、
+    /// 選択もMusic側を指す。表示切替と選択切替が同じ
+    /// 更新で起きるので、隠れたタブが選択されたままに
+    /// ならない
+    private var tabSelection: Binding<Int> {
+        Binding(
+            get: { musicMode ? 5 + musicNav.tab : selectedTab },
+            set: { newValue in
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                if newValue >= 5 {
+                    // Musicタブを押したら開いている詳細は閉じる。
+                    // 詳細が無く探すタブの再タップなら、検索結果を
+                    // 消して最初の検索画面（履歴表示）へ戻す
+                    if musicNav.openedList != nil {
+                        musicNav.openedList = nil
+                        musicNav.openedTracks = []
+                    } else if newValue == 6, musicNav.tab == 1 {
+                        musicState.search.resetSearch()
+                    }
+                    withTransaction(transaction) {
+                        musicNav.tab = newValue - 5
+                    }
+                } else if newValue == selectedTab, newValue != 2 {
+                    scrollTopSignals[newValue] += 1
+                } else {
+                    withTransaction(transaction) {
+                        selectedTab = newValue
+                    }
+                }
+            }
+        )
+    }
+
+    /// 自前タブバーの項目（Music表示中はボタンだけ切り替わる）
+    private var customTabBarItems: [(icon: String, label: String)] {
+        musicMode
+            ? [("house.fill", L("ホーム")),
+               ("safari.fill", L("探す")),
+               ("music.note.list", L("ライブラリ"))]
+            : [("house", L("ホーム")),
+               ("bolt.square", L("ショート")),
+               ("plus.circle", ""),
+               ("rectangle.stack", L("登録チャンネル")),
+               ("person.crop.circle", L("マイページ"))]
+    }
+
+    private var customTabBarSelected: Int {
+        musicMode ? musicNav.tab : selectedTab
+    }
+
+    private var accountAvatarURL: URL? {
+        accountAvatarURLString.isEmpty
+            ? nil : URL(string: accountAvatarURLString)
+    }
+
+    /// 自前タブバー（既存／公式風）のアイコン。マイページだけ
+    /// アカウントアイコンに替え、未ログイン・未取得時は
+    /// 従来の人物アイコンに戻す
+    @ViewBuilder
+    private func customTabIcon(index: Int, icon: String,
+                               iconSize: CGFloat,
+                               avatarSize: CGFloat,
+                               weight: Font.Weight = .regular)
+        -> some View {
+        if !musicMode, index == 4, let url = accountAvatarURL {
+            AvatarView(url: url, size: avatarSize)
+        } else {
+            Image(systemName: icon)
+                .font(.system(size: iconSize, weight: weight))
+        }
+    }
+
+    /// システムタブバー用にアカウント画像を円形へ切り抜く。
+    /// テンプレート画像としてタブバーの色で塗られないよう
+    /// 元の色のまま出す指定を付ける
+    private static func circularTabAvatar(_ image: UIImage)
+        -> UIImage {
+        let side: CGFloat = 28
+        let format = UIGraphicsImageRendererFormat.default()
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(
+            size: CGSize(width: side, height: side),
+            format: format)
+        return renderer.image { _ in
+            UIBezierPath(ovalIn: CGRect(
+                x: 0, y: 0, width: side, height: side)).addClip()
+            let scale = max(side / max(image.size.width, 1),
+                            side / max(image.size.height, 1))
+            let width = image.size.width * scale
+            let height = image.size.height * scale
+            image.draw(in: CGRect(
+                x: (side - width) / 2, y: (side - height) / 2,
+                width: width, height: height))
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
+    /// 自前タブバーのタップ処理。従来型・公式風で共通にし、
+    /// 再タップ最上部スクロール・＋の作成シート・Musicの
+    /// 詳細閉じ／検索リセット／ライブラリ再取得を揃える
+    private func customTabBarTap(_ index: Int) {
+        let now = Date()
+        if index == lastCustomTabTapIndex,
+           now.timeIntervalSince(lastCustomTabTapAt) < 0.25 {
+            return
+        }
+        lastCustomTabTapIndex = index
+        lastCustomTabTapAt = now
+        if musicMode {
+            // 詳細は閉じ、ライブラリは取り直す
+            // （同じタブの再タップでも）。詳細が無く
+            // 探すタブの再タップなら、検索結果を消して
+            // 最初の検索画面（履歴表示）へ戻す
+            if musicNav.openedList != nil {
+                musicNav.openedList = nil
+                musicNav.openedTracks = []
+            } else if index == 1,
+                      musicNav.tab == 1 {
+                musicState.search.resetSearch()
+            }
+            if index == 2 {
+                musicNav.libraryLoadRequest += 1
+            }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                musicNav.tab = index
+            }
+        } else {
+            tabSelection.wrappedValue = index
+        }
+    }
+
+    /// 公式風Liquid Glassの自前タブバー。凌提示の公式画像に
+    /// 寄せて、clearガラスで後ろのサムネイルの色と粒が
+    /// 透ける浮遊カプセル＋ラベル無しアイコン＋幅広で
+    /// 明るい選択ピルにする（高さ約49pt・左右余白16pt・
+    /// 下端はセーフエリア直上、は画像の実測）。
+    /// Music表示中は同じカプセルのボタンだけが切り替わる。
+    /// 指で押さえて横へスライドすると選択ピルが指に追従し、
+    /// 離した位置のタブで確定する（タップはその場で確定と
+    /// 同じ経路。再タップ最上部・＋の作成シート・Musicの
+    /// 詳細閉じ等はcustomTabBarTap共通）。バー外へ大きく
+    /// ずらして離した場合は確定しない。
+    /// 縁は画像通り細く薄いリムライトだけにし、白枠に
+    /// 見える強いストロークは付けない。選択ピルも縁なしの
+    /// 明るい面にする
+    /// 公式風タブバー本体はOfficialTabBarViewへ切り出す。
+    /// ドラッグ状態・実験設定をRootViewの@State/@AppStorageに
+    /// 置くと、指追従のたびにRoot全体（タブ中身含む）が
+    /// 再評価されるため、購読範囲をバー自体に閉じる
+    private var officialTabBar: some View {
+        // ＋（index 2）は選択状態にならない（作成シートを
+        // 開いて元のタブへ戻る）ため、ピルは元のタブに置く
+        let displaySelected = !musicMode
+            && customTabBarSelected == 2
+            ? previousTab : customTabBarSelected
+        return OfficialTabBarView(
+            items: customTabBarItems,
+            musicMode: musicMode,
+            displaySelected: displaySelected,
+            accountAvatarURL: accountAvatarURL,
+            onTap: { customTabBarTap($0) })
+    }
+
+    /// 既存デザイン用の従来型タブバー（全幅）。
+    /// 常にすりガラスで、後ろのコンテンツがぼけて透ける。
+    /// ショート表示中だけ、すりガラスの後ろは黒にする
+    /// （ショート映像はバーの後ろへ伸ばさず、
+    /// 見えないようにする）。Musicは常時黒地だが、
+    /// 後ろのコンテンツは透かす。
+    /// Music表示中は同じバーのボタンだけが
+    /// ホーム／探す／ライブラリに切り替わり、上枠の
+    /// 区切り線は付けない（従来のMusic側バーと同じ）。
+    private var classicTabBar: some View {
+        let isShorts = !musicMode && selectedTab == 1
+        let dark = isShorts || musicMode
+        let items = customTabBarItems
+        let selected = customTabBarSelected
+        return VStack(spacing: 0) {
+            if !musicMode {
+                Divider().overlay(isShorts
+                                  ? Color.white.opacity(0.18)
+                                  : YTColor.divider)
+            }
+            HStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    Button {
+                        customTabBarTap(index)
+                    } label: {
+                        VStack(spacing: 1) {
+                            customTabIcon(
+                                index: index, icon: item.icon,
+                                iconSize: !musicMode
+                                    && index == 2 ? 24 : 19,
+                                avatarSize: 24)
+                                .frame(height: 24)
+                                // アカウント画像は文字色で
+                                // 変わらないため、未選択時は
+                                // 薄くして選択状態を分ける
+                                .opacity(!musicMode && index == 4
+                                         && accountAvatarURL != nil
+                                         && selected != index
+                                         ? 0.65 : 1)
+                            if !item.label.isEmpty {
+                                Text(item.label)
+                                    .font(.system(size: 10))
+                                    .lineLimit(1)
+                            }
+                        }
+                        // 黒地のすりガラス上では、テーマによらず
+                        // 白系で読めるようにする。選択時の
+                        // 色変化はフェードさせる
+                        .foregroundColor(dark
+                                         ? (selected == index
+                                            ? Color.white
+                                            : Color.white.opacity(0.6))
+                                         : (selected == index
+                                            ? YTColor.primaryText
+                                            : YTColor.secondaryText))
+                        .animation(.easeInOut(duration: 0.2),
+                                   value: selected)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 4)
+                        .padding(.bottom, 1)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        item.label.isEmpty
+                            ? L("作成") : item.label)
+                    .accessibilityAddTraits(
+                        selected == index
+                            ? .isSelected : [])
+                }
+            }
+        }
+        .background {
+            ZStack {
+                if dark {
+                    // ショートだけ、すりガラスの後ろを黒にする
+                    // （ライトテーマでも黒背景が途切れず、
+                    // ショート映像はタブバーの手前で止まったまま
+                    // 見えない）。Musicで黒を敷くと後ろの
+                    // コンテンツが透けず、すりガラスに見えなく
+                    // なるため敷かない（黒の被せだけ濃くする）
+                    if isShorts {
+                        Color.black
+                    }
+                    Rectangle().fill(.ultraThinMaterial)
+                    Color.black.opacity(musicMode ? 0.65 : 0.4)
+                } else {
+                    // すりガラス＋テーマ色の薄い被せ。後ろの
+                    // コンテンツがぼけて透けつつ、文字が読める濃さ
+                    Rectangle().fill(.ultraThinMaterial)
+                    YTColor.background.opacity(0.65)
+                }
+            }
+            .ignoresSafeArea(edges: .bottom)
+            .animation(.easeInOut(duration: 0.2), value: dark)
+        }
+    }
+
+    /// ショートカットの再生コマンドが来ていたら、Musicの
+    /// 実行系を階層に入れる（コマンドの消費と再生開始は
+    /// MusicView側が行う。次曲／前曲は画面を開かず
+    /// MusicViewが信号で受ける）。「アプリを開く」が
+    /// オフの再生ではMusic画面へは切り替えず、実行系だけ
+    /// 入れて裏で再生を始める（表示はYTLite側のまま）
+    private func openMusicForShortcutIfNeeded() {
+        guard let command = shortcutCenter.pending,
+              command.needsMusicExecution else { return }
+        musicOpened = true
+        guard command.opensMusic else { return }
+        withAnimation(.easeInOut(duration: 0.25)) {
+            musicMode = true
+        }
+    }
+
+    private func updateMiniRestingFrame(_ frame: CGRect) {
+        guard frame.width > 0, frame.height > 0 else { return }
+        let current = session.miniRestingFrame
+        if abs(current.minX - frame.minX) > 0.5
+            || abs(current.minY - frame.minY) > 0.5
+            || abs(current.width - frame.width) > 0.5
+            || abs(current.height - frame.height) > 0.5 {
+            session.miniRestingFrame = frame
+        }
+    }
+
+    // MARK: - タブ中身
+
+    @ViewBuilder
+    private var homeTabContent: some View {
+        if ytliteOpened {
+            HomeView(onLogoTap: {
+                     musicOpened = true
+                     withAnimation(.easeInOut(duration: 0.25)) {
+                         musicMode = true
+                     }
+                 },
+                 scrollTopSignal: scrollTopSignals[0])
+            .modifier(YTHideSystemTabBar(hidden: showCustomBar))
+        } else {
+            Color.clear
+                .modifier(YTHideSystemTabBar(
+                    hidden: showCustomBar))
+        }
+    }
+
+    @ViewBuilder
+    private var shortsTabContent: some View {
+        if ytliteOpened {
+        // safeAreaInsetはTabView自体に付けてもタブ内コンテンツへ
+        // 伝わらず、自前タブバーが下部に重なる。ショートは
+        // ページ下端にUIが固定されるため、バーの高さ分を
+        // 明示的に空ける
+        ShortsView(isActive: !musicMode && selectedTab == 1,
+                   bottomInset: useCustomTabBar
+                       ? customTabBarHeight : 0,
+                   tabBarGap: shortsTabBarGap)
+            .modifier(YTHideSystemTabBar(hidden: showCustomBar))
+        } else {
+            Color.clear
+                .modifier(YTHideSystemTabBar(
+                    hidden: showCustomBar))
+        }
+    }
+
+    private var createTabContent: some View {
+        Color.clear
+            .modifier(YTHideSystemTabBar(hidden: showCustomBar))
+    }
+
+    @ViewBuilder
+    private var subscriptionsTabContent: some View {
+        if ytliteOpened {
+            SubscriptionsView(selectedTab: $selectedTab,
+                          onLogoTap: {
+                              musicOpened = true
+                              withAnimation(.easeInOut(duration: 0.25)) {
+                                  musicMode = true
+                              }
+                          },
+                          scrollTopSignal: scrollTopSignals[3])
+            .modifier(YTHideSystemTabBar(hidden: showCustomBar))
+        } else {
+            Color.clear
+                .modifier(YTHideSystemTabBar(
+                    hidden: showCustomBar))
+        }
+    }
+
+    @ViewBuilder
+    private var myPageTabContent: some View {
+        if ytliteOpened {
+            MyPageView(scrollTopSignal: scrollTopSignals[4],
+                   bottomInset: useCustomTabBar
+                       ? customTabBarHeight : 0)
+            .modifier(YTHideSystemTabBar(hidden: showCustomBar))
+        } else {
+            Color.clear
+                .modifier(YTHideSystemTabBar(
+                    hidden: showCustomBar))
+        }
+    }
+
+    private func musicTabContent(_ index: Int) -> some View {
+        MusicView(isPresented: $musicMode, player: session.player,
+                  state: musicState, part: .tab(index))
+            // 再生画面の展開中はタブバーも隠す（再生画面の
+            // 背景の上にタブバーだけ残らないように）
+            .modifier(MusicPlayerTabBarHideModifier(
+                nowPlaying: musicState.nowPlaying,
+                baseHidden: showCustomBar))
+    }
+
+    /// システムタブバーのボタン。Liquid Glass時はラベル文字を
+    /// 消してアイコンのみにし（読み上げ名は残す）、
+    /// それ以外は従来通りアイコン＋ラベル
+    @ViewBuilder
+    private func tabLabel(_ title: String,
+                          icon: String) -> some View {
+        if isLiquidGlassTabBar {
+            // アイコンを小さくして浮遊カプセルの高さを詰める
+            // （＋だけ少し大きく残す）。カプセル自体の高さは
+            // システム側で決まるため、実際に細くなるかは実機次第
+            Image(systemName: icon)
+                .font(.system(size: title.isEmpty ? 22 : 17))
+                .accessibilityLabel(title.isEmpty ? L("作成") : title)
+        } else {
+            Label(title, systemImage: icon)
+        }
+    }
+
+    /// マイページのシステムタブバーボタン。アカウント画像が
+    /// あればそれをアイコンにし（Liquid Glass時はラベル無しで
+    /// 読み上げ名だけ残す）、無ければ従来の人物アイコン
+    @ViewBuilder
+    private var myPageTabLabel: some View {
+        if let image = accountAvatarImage {
+            if isLiquidGlassTabBar {
+                Image(uiImage: image)
+                    .renderingMode(.original)
+                    .resizable()
+                    .frame(width: 24, height: 24)
+                    .accessibilityLabel(L("マイページ"))
+            } else {
+                Label {
+                    Text(L("マイページ"))
+                } icon: {
+                    Image(uiImage: image)
+                        .renderingMode(.original)
+                        .resizable()
+                        .frame(width: 25, height: 25)
+                }
+            }
+        } else {
+            tabLabel(L("マイページ"),
+                     icon: "person.crop.circle")
+        }
+    }
+
+    /// iOS 18以降のタブ構成。YTLite 5タブとMusic 3タブを
+    /// 同じシステムTabViewに持ち、Music表示中はYTLite側を
+    /// 隠してボタンだけを切り替える。.hiddenはタブ中身の
+    /// 状態を保ったまま表示だけを切り替えるため、タブの
+    /// 追加・削除やTabViewの作り直しは起きず、画面
+    /// （UIViewController）が複数のUITabへ結び付け直される
+    /// こともない
+    @available(iOS 18.0, *)
+    private var modernTabView: some View {
+        TabView(selection: tabSelection) {
+            Tab(value: 0) {
+                homeTabContent
+            } label: {
+                tabLabel(L("ホーム"), icon: "house")
+            }
+            .hidden(musicMode)
+            Tab(value: 1) {
+                shortsTabContent
+            } label: {
+                tabLabel(L("ショート"), icon: "bolt.square")
+            }
+            .hidden(musicMode)
+            Tab(value: 2) {
+                createTabContent
+            } label: {
+                tabLabel("", icon: "plus.circle")
+            }
+            .hidden(musicMode)
+            Tab(value: 3) {
+                subscriptionsTabContent
+            } label: {
+                tabLabel(L("登録チャンネル"),
+                         icon: "rectangle.stack")
+            }
+            .hidden(musicMode)
+            Tab(value: 4) {
+                myPageTabContent
+            } label: {
+                myPageTabLabel
+            }
+            .hidden(musicMode)
+            Tab(value: 5) {
+                musicTabContent(0)
+            } label: {
+                tabLabel(L("ホーム"), icon: "house.fill")
+            }
+            .hidden(!musicMode)
+            Tab(value: 6) {
+                musicTabContent(1)
+            } label: {
+                tabLabel(L("探す"), icon: "safari.fill")
+            }
+            .hidden(!musicMode)
+            Tab(value: 7) {
+                musicTabContent(2)
+            } label: {
+                tabLabel(L("ライブラリ"),
+                         icon: "music.note.list")
+            }
+            .hidden(!musicMode)
+        }
+    }
+
+    /// iOS 17用のタブ構成（Musicは重ねて表示する）
+    private var legacyTabView: some View {
+        TabView(selection: tabSelection) {
+            homeTabContent
+                .tabItem { tabLabel(L("ホーム"), icon: "house") }
+                .tag(0)
+            shortsTabContent
+                .tabItem { tabLabel(L("ショート"), icon: "bolt.square") }
+                .tag(1)
+            createTabContent
+                .tabItem { tabLabel("", icon: "plus.circle") }
+                .tag(2)
+            subscriptionsTabContent
+                .tabItem { tabLabel(L("登録チャンネル"),
+                                 icon: "rectangle.stack") }
+                .tag(3)
+            myPageTabContent
+                .tabItem { myPageTabLabel }
+                .tag(4)
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            // Musicの背景は各タブと再生画面側が持つ。
+            // TabViewの背面に1枚置く形は、TabView自体の
+            // 不透明描画に隠れて真っ暗なままになった
+            Group {
+                if #available(iOS 18.0, *) {
+                    modernTabView
+                } else {
+                    legacyTabView
+                }
+            }
+            .tint(musicMode ? Color.white : YTColor.primaryText)
+            .modifier(ModeSwitchModifier(
+                phase: modeSwitchPhase,
+                style: modeSwitchAnimation,
+                isMusic: musicMode))
+            // TabViewは作り直さない。識別子を変えて作り直すと、
+            // 前回のタブに結び付いた画面（UIViewController）が
+            // SwiftUIに再利用され、新しいUITabへ結び付け直されて
+            // 「cannot be shared between multiple UITab」で落ちる
+            // （#166の.id(useCustomTabBar)がその形だった）。
+            // デザイン切替・Music切替はタブの表示とタブバーの
+            // 表示・背景の値だけを変える
+            // iOS 26はシステムのLiquid Glassタブバー、旧iOSは不透明
+            // （映像が透けて茶色っぽくなるのを防ぐ）
+            .modifier(YTTabBarStyle(
+                liquidGlass: liquidGlass && !useOfficialTabBar))
+            // Liquid Glass時はタブバーのラベル文字を消す。
+            // tabLabel側でアイコンのみにしても、UIKit側に
+            // 一度作られたタブ項目のタイトルはデザイン切替で
+            // 更新されず残ることがある（実機で消えなかった）ため、
+            // 実物のタブバー項目のタイトルも直接消す
+            .background {
+                TabBarTitleHider(enabled: isLiquidGlassTabBar)
+                    .frame(width: 0, height: 0)
+            }
+            // 既存／公式風（iOS 26）では自前タブバーを下端に
+            // 敷く。safeAreaInsetはTabView内へ伝わらないため、
+            // コンテンツはバーの後ろをスクロールし、末尾余白は
+            // 各画面側で足す。Music表示中は同じバーのボタン
+            // だけが切り替わる
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showCustomBar {
+                    Group {
+                        if useOfficialTabBar {
+                            officialTabBar
+                        } else {
+                            classicTabBar
+                        }
+                    }
+                        // 再生画面の展開中は自前タブバーも消す
+                        // （再生画面の背景の上にバーだけ
+                        // 残らないように。iOS 17ではMusic全体が
+                        // 上に重なるため不要）
+                        .modifier(MusicPlayerExpansionFadeModifier(
+                            nowPlaying: musicState.nowPlaying,
+                            enabled: modernTabs && musicMode
+                                && session.isMusicTrack
+                                && session.currentVideo != nil))
+                        .background {
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear {
+                                        customTabBarHeight = geo.size.height
+                                    }
+                                    .onChange(of: geo.size.height) { _, height in
+                                        customTabBarHeight = height
+                                    }
+                            }
+                        }
+                }
+            }
+
+            // Musicの再生バー／再生画面等（ホーム左上ロゴで
+            // 切替）。タブ中身はTabView側にあり、ここは
+            // その上に重ねる分だけ。一度開いたら階層に残し、
+            // 通常UIへ戻ってもキュー再生を続ける。
+            // 動画ページ（zIndex 10）より下、タブより上に置く。
+            // iOS 17ではタブ中身もここに重ねる
+            if musicOpened {
+                MusicView(isPresented: $musicMode,
+                          player: session.player,
+                          state: musicState,
+                          part: modernTabs ? .chrome : .all)
+                    .environmentObject(session)
+                    .opacity(musicMode ? 1 : 0)
+                    .allowsHitTesting(musicMode)
+                    .zIndex(5)
+            }
+
+            // ミニプレーヤーは動画ページ表示中も階層に残す（表示中は
+            // 透明＋操作無効）。最小化・拡大は動画ページ側プレーヤー自体が
+            // 進行度補間で実位置まで移動し、着地でこちらへ差し替わる。
+            // 動画ページ（zIndex 10）より手前に置く：差し替えの
+            // クロスフェード中にフェードアウト側へ被って隠れないため
+            if session.currentVideo != nil {
+                MiniPlayerView(session: session, onMusicTap: {
+                    // Musicの曲のミニタップ: Musicへ切り替えて
+                    // 再生画面を開く（展開はMusicView側が信号で受ける）
+                    musicOpened = true
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        musicMode = true
+                    }
+                    session.requestMusicNowPlaying()
+                })
+                    // 定位置の実測フレームをセッションへ渡す。
+                    // 最小化遷移の着地位置を計算値で求めると
+                    // タブバー実高さと食い違い、侵入して戻る動きになる。
+                    // 内部のoffset（スナップ位置）はレイアウトに
+                    // 影響しないため、ここでは定位置が測れる
+                    .background {
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear {
+                                    updateMiniRestingFrame(
+                                        geo.frame(in: .global))
+                                }
+                                .onChange(of: geo.frame(in: .global)) {
+                                    _, frame in
+                                    updateMiniRestingFrame(frame)
+                                }
+                        }
+                    }
+                    .padding(.trailing, 10)
+                    .padding(.bottom, showCustomBar
+                             ? customTabBarHeight + 7 : 58) // タブバーの上
+                    // 差し替え直前（miniRevealed）から先に表示して
+                    // 動画ページ側プレーヤーに重ねる。差し替えと同時に
+                    // 出すと初回フレーム待ちで黒く点滅する。
+                    // opacity変化にアニメーションを付けない
+                    // （親の.animationが効くとフェードインして
+                    // 明滅して見える）
+                    // 消去時はminiClosingでフェードアウトしてから
+                    // 階層から外れる（いきなり消えない）
+                    // Music表示中はMusic側の再生バーが出るため隠す
+                    .modifier(MiniTransitionFadeModifier(
+                        transition: session.transition,
+                        isMiniPlayer: true,
+                        suppressed: session.miniClosing || musicMode,
+                        restingOpacity:
+                            (session.showsMiniPlayer
+                             || session.miniRevealed) ? 1 : 0))
+                    .animation(nil, value: session.showsMiniPlayer)
+                    .animation(nil, value: session.miniRevealed)
+                    .animation(.easeOut(duration: 0.25),
+                               value: session.miniClosing)
+                    .allowsHitTesting(session.showsMiniPlayer
+                                      && !session.miniClosing && !musicMode)
+                    .transition(.identity)
+                    .zIndex(20)
+            }
+
+            // 最小化遷移中のタッチ吸収。遷移中に触ると動画ページ側の
+            // ドラッグ判定が進行度を0へ戻し、急に動画ページが
+            // 再表示されてしまうため、完了までタッチを受け付けない。
+            // フェード最小化（遷移アニメーションOFF）では動画ページ
+            // 自体が既にタップ無効で進行度も戻らないため吸収層は
+            // 置かず、フェード中から背景をタップできるようにする
+            // （完了までの300ms待たされて長く感じていた）
+            if session.isMinimizing,
+               !session.transition.isFadeTransition {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .zIndex(15)
+            }
+
+            // 動画ページは全面オーバーレイ（fullScreenCoverの既定遷移より
+            // ミニプレーヤーとの拡大/縮小が自然につながる）
+            if let video = session.presentedVideo {
+                VideoPageContainer(video: video)
+                    .environmentObject(session)
+                    // 最小化中・除去遷移中は動画ページ全体の
+                    // タッチを受け付けない。presentedVideoをnilに
+                    // してもopacity遷移の間は階層に残る場合があり、
+                    // 不可視の下部コンテンツやプレーヤーの
+                    // ジェスチャー層がミニ表示中のタップを拾っていた
+                    .allowsHitTesting(session.presentedVideo != nil
+                                      && !session.isMinimizing)
+                    // 背景はVideoView側の1枚だけ（ここにも重ねると
+                    // フェードしても黒が残り、裏のフィードが透けない）
+                    .modifier(OpenFromThumbnail(session: session,
+                                            transition: session.transition))
+                    .modifier(MiniTransitionFadeModifier(
+                        transition: session.transition,
+                        isMiniPlayer: false,
+                        suppressed: false,
+                        restingOpacity: 1))
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
+
+            // 通信量HUDは動画ページ・ミニプレーヤーより
+            // 手前に置く（再生中の通信量を見るため）。
+            // 左上基準のoffsetで位置を持ち、指で移動できる
+            if requestTickerEnabled {
+                RequestTickerView()
+                    .padding(.top, 44)
+                    .padding(.leading, 8)
+                    .frame(maxWidth: .infinity,
+                           maxHeight: .infinity,
+                           alignment: .topLeading)
+                    .zIndex(31)
+            }
+            if trafficHUDEnabled {
+                TrafficHUDView(player: session.player)
+                    .frame(maxWidth: .infinity,
+                           maxHeight: .infinity,
+                           alignment: .topLeading)
+                    .zIndex(30)
+            }
+
+        }
+        .statusBarHidden(session.isFullscreen)
+        // インターフェースが実際に横向きかを実寸でセッションへ伝える
+        // （ジェスチャー座標変換と全画面解除の完了判定に使う）
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        session.interfaceIsLandscape =
+                            geo.size.width > geo.size.height
+                        session.capturePortraitSafeTop()
+                    }
+                    .onChange(of: geo.size) { _, size in
+                        let landscape = size.width > size.height
+                        if session.interfaceIsLandscape != landscape {
+                            session.interfaceIsLandscape = landscape
+                        }
+                        session.capturePortraitSafeTop()
+                    }
+            }
+        }
+        .background(YTColor.background)
+        .environmentObject(session)
+        .environment(\.playbackSessionRef, session)
+        .animation(.spring(response: 0.45, dampingFraction: 0.86),
+                   value: session.presentedVideo?.id)
+        .onChange(of: selectedTab) { _, tab in
+            if tab == 2 {
+                // ＋はタブ遷移ではなく作成シート（公式方式）
+                selectedTab = previousTab
+                showCreateSheet = true
+            } else {
+                previousTab = tab
+            }
+        }
+        .onAppear {
+            // 端末の物理的な向きの変化を受け取る（手動全画面中に
+            // 横→縦と回した時の自動解除と、手動解除の抑止解除に使う）
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            // ショートカットの再生／一時停止が直接触れるよう登録。
+            // コールド起動でショートカットから開かれた場合は、
+            // 未消費の再生コマンドが残っているのでMusicを開く
+            // （実行自体はMusicView側が表示時に取りに来る）
+            shortcutCenter.session = session
+            openMusicForShortcutIfNeeded()
+        }
+        .onChange(of: shortcutCenter.counter) { _, _ in
+            openMusicForShortcutIfNeeded()
+        }
+        .onChange(of: musicMode) { _, toMusic in
+            if !toMusic { ytliteOpened = true }
+            ModeSwitchTracker.lastSwitchAt = Date()
+            guard modeSwitchAnimation != "none" else {
+                modeSwitchPhase = 1
+                return
+            }
+            var transaction = Transaction()
+            transaction.animation = nil
+            withTransaction(transaction) { modeSwitchPhase = 0 }
+            DispatchQueue.main.async {
+                withAnimation(.easeOut(
+                    duration: modeSwitchAnimation == "circle"
+                        ? 0.45 : 0.35)) {
+                    modeSwitchPhase = 1
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIDevice.orientationDidChangeNotification)) { _ in
+            session.handleDeviceOrientation()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            AppVisibility.setActive(phase == .active)
+            if phase == .active {
+                // 前面復帰で映像トラックを戻す
+                session.restoreVideoTracksAfterForeground()
+                // PiP中なら畳んで元の画面へ戻す
+                session.stopPiPOnForeground()
+            }
+            // システム自動開始は常時false。念のため
+            // 非アクティブ／バックグラウンド移行時にも
+            // 全コントローラへfalseを再適用する
+            if phase == .inactive || phase == .background {
+                session.disableSystemAutoPiP()
+                // PiP無しのバックグラウンド音声継続では、
+                // 映像描画が止まる前に映像トラックだけ止める
+                // （音声まで一瞬止まる切り替えを避ける）
+                session.disableVideoTracksForBackgroundIfNeeded()
+            }
+            guard phase == .background else { return }
+            if !Settings.backgroundPlayback {
+                // バックグラウンド再生OFFなら一時停止
+                session.player.pause()
+            } else if Settings.autoPiP {
+                // ホームに戻ったら再生中動画を明示的にPiPへ
+                session.startPiPIfPlaying()
+            }
+            // バックグラウンド再生ON・自動PiP OFFなら音声だけ継続
+        }
+        // マイページタブ用のアカウントアイコン取得。ホーム右上の
+        // アイコンを消した分、取得はここで行う（応答キャッシュ
+        // 600秒）。ログイン・ログアウト後の更新はアカウント
+        // 取得側と設定画面側で保持URLへ反映される
+        .task {
+            if Settings.isLoggedIn {
+                _ = await InnerTubeData().account()
+            }
+        }
+        .task(id: accountAvatarURLString) {
+            guard let url = accountAvatarURL else {
+                accountAvatarImage = nil
+                return
+            }
+            let loaded = await ImageCache.shared.image(
+                for: url, maxPixelSize: 128)
+            guard !Task.isCancelled else { return }
+            accountAvatarImage = loaded.map(
+                Self.circularTabAvatar)
+        }
+        .sheet(isPresented: $showCreateSheet) {
+            CreateSheetView()
+                .ytSheetBackground()
+                .presentationDetents([.height(280)])
+                .presentationDragIndicator(.visible)
+        }
+    }
+}
+
+/// 動画ページのコンテナ（チャンネル等への遷移は自前スタック）。
+/// NavigationStackで包むと、push遷移で下が透けないようSwiftUIが
+/// 各画面のホスティングビューに不透明背景を敷くため、下ドラッグで
+/// ページ背景を透明化しても黒が残り、裏のフィードが透けなかった。
+/// 自前スタックなら動画ページの下にフィードがそのまま存在し続ける。
+struct VideoPageContainer: View {
+    let video: VideoItem
+    @EnvironmentObject private var session: PlaybackSession
+    @State private var path: [Route] = []
+
+    var body: some View {
+        ZStack {
+            VideoView(video: video, path: $path)
+                .id(video.id)
+
+            ForEach(Array(path.enumerated()), id: \.offset) { index, route in
+                RoutePage(route: route, path: $path)
+                    .zIndex(Double(index + 1))
+                    .transition(.move(edge: .trailing))
+                    // 全画面プレーヤーは動画ページ内の単一プレーヤーの
+                    // 枠拡大で表示するため、そのままでは別ページの下に
+                    // 隠れる。全画面中だけ別ページを隠し、解除で戻す
+                    // （以前はRootのオーバーレイが別ページより手前だった）
+                    .opacity(session.isFullscreen ? 0 : 1)
+                    .allowsHitTesting(!session.isFullscreen)
+            }
+        }
+        .animation(.easeInOut(duration: 0.28), value: path.count)
+        // チャンネル等のページ上で動画を選んだら、スタックを閉じて
+        // 動画ページを見せる。閉じないと open() で下の動画が差し替わるだけで
+        // チャンネルページが覆い続け、タップが無反応に見える
+        .onChange(of: session.openCounter) { _, _ in
+            if !path.isEmpty { path = [] }
+        }
+    }
+}
+
+/// 自前スタックで開くページ（戻るボタン＋タイトルバー付き、不透明背景）
+struct RoutePage: View {
+    let route: Route
+    @Binding var path: [Route]
+
+    private var title: String {
+        switch route {
+        case .channel: return ""
+        case .playlist(_, let title, _): return title
+        case .history: return L("履歴")
+        case .downloads: return L("オフライン")
+        case .subscribedChannels: return L("登録チャンネル")
+        }
+    }
+
+    private var isChannel: Bool {
+        if case .channel = route { return true }
+        return false
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !isChannel {
+                HStack(spacing: 12) {
+                    backButton
+                    Text(title)
+                        .font(.headline)
+                        .foregroundColor(YTColor.primaryText)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 48)
+                .background(YTColor.background)
+            }
+            RouteDestination(route: route, path: $path)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(YTColor.background)
+        // 自前スタック内であることを伝え、各ページ側で戻る
+        // ボタンを二重に出させない（ここのバーが担当する）
+        .environment(\.ytInCustomStack, true)
+        // チャンネルページの戻るボタンはChannelView自身が
+        // すりガラスヘッダーに持つ（ホーム等から開いた時と
+        // 共通化するため）
+    }
+
+    private var backButton: some View {
+        Button {
+            if !path.isEmpty { path.removeLast() }
+        } label: {
+            Image(systemName: "chevron.left")
+                .font(.body.bold())
+                .foregroundColor(YTColor.primaryText)
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(L("戻る"))
+        // ヘッダーボタンのガラス背景は付けない（素のまま）
+    }
+}
+
+/// Route の遷移先を共通化
+struct RouteDestination: View {
+    let route: Route
+    @Binding var path: [Route]
+
+    var body: some View {
+        switch route {
+        case .channel(let channelID):
+            ChannelView(channelID: channelID, path: $path)
+        case .playlist(let id, let title, let removable):
+            PlaylistView(playlistID: id, title: title,
+                         removable: removable, path: $path)
+        case .history:
+            HistoryView(path: $path)
+        case .downloads:
+            DownloadsView(path: $path)
+        case .subscribedChannels:
+            SubscribedChannelsView(path: $path)
+        }
+    }
+}
+
+/// カードのサムネイル位置・大きさから動画ページへ拡大する遷移（公式方式）。
+/// ページ上端のプレーヤーがサムネイルに重なる姿から始め、
+/// 下部コンテンツはVideoView側でフェードインする。
+/// ミニプレーヤー遷移アニメーションOFF時のフェード。
+/// Musicプレーヤーの進捗（nowPlayingProgress）と同じ形で、
+/// 進行度から不透明度だけを決める：再生バー側は進捗0.6で
+/// 消え、再生画面側は進捗0.9で出切る。ここでは進行度
+/// pageDragProgress（0=動画ページ 1=ミニ）を反転して
+/// Music側の進捗に合わせる。進行度だけを購読し、
+/// RootView全体は再評価しない
+private struct MiniTransitionFadeModifier: ViewModifier {
+    @ObservedObject private var drag: PageDragProgressState
+    @ObservedObject private var flags: PageTransitionFlagsState
+    var isMiniPlayer: Bool
+    var suppressed: Bool
+    var restingOpacity: Double
+
+    init(transition: PageTransitionState,
+         isMiniPlayer: Bool,
+         suppressed: Bool,
+         restingOpacity: Double) {
+        _drag = ObservedObject(wrappedValue: transition.drag)
+        _flags = ObservedObject(wrappedValue: transition.flags)
+        self.isMiniPlayer = isMiniPlayer
+        self.suppressed = suppressed
+        self.restingOpacity = restingOpacity
+    }
+
+    /// Music側と同じsmoothstep（両端を緩やかにする）
+    private func smoothStep(_ value: Double) -> Double {
+        let t = min(max(value, 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    func body(content: Content) -> some View {
+        if flags.isFadeTransition, !suppressed {
+            // Music側の進捗（0=ミニ 1=動画ページ）
+            let progress = 1.0 - Double(min(max(drag.value, 0), 1))
+            content.opacity(isMiniPlayer
+                ? 1 - smoothStep(progress / 0.6)
+                : smoothStep(progress / 0.9))
+        } else {
+            content.opacity(suppressed ? 0 : restingOpacity)
+        }
+    }
+}
+
+struct OpenFromThumbnail: ViewModifier {
+    @ObservedObject var session: PlaybackSession
+    /// 拡大進行度だけを購読する（セッション全体の再評価を避ける）
+    @ObservedObject private var flags: PageTransitionFlagsState
+
+    init(session: PlaybackSession,
+         transition: PageTransitionState) {
+        _session = ObservedObject(wrappedValue: session)
+        _flags = ObservedObject(wrappedValue: transition.flags)
+    }
+
+    func body(content: Content) -> some View {
+        if let frame = session.openSourceFrame, flags.openProgress < 1 {
+            let screen = UIScreen.main.bounds
+            let progress = flags.openProgress
+            // サムネイル幅＝ページ幅×倍率になる倍率から1へ
+            let startScale = frame.width / screen.width
+            let scale = startScale + (1 - startScale) * progress
+            // 縮小したページ上端がサムネイル上端に来るオフセットから0へ
+            let startOffsetX = frame.midX - screen.width / 2
+            let startOffsetY = frame.minY - (screen.height - screen.height * startScale) / 2
+            content
+                // 拡大中はサムネイル画像をプレーヤー位置に重ね、
+                // 進行に応じて映像へ溶け込ませる（公式のモーフィング）
+                .overlay(alignment: .top) {
+                    CachedImage(url: session.currentThumbnailURL,
+                                usesCachedImageOnly: true)
+                        .frame(width: screen.width,
+                               height: screen.width * 9.0 / 16.0)
+                        .clipped()
+                        .opacity(Double(1.0 - progress))
+                        .allowsHitTesting(false)
+                }
+                .scaleEffect(scale)
+                .offset(x: startOffsetX * (1 - progress),
+                        y: startOffsetY * (1 - progress))
+        } else {
+            content
+        }
+    }
+}
+
+/// Liquid Glass時にシステムタブバーのラベル文字を消す。
+/// SwiftUI側のタブラベルをアイコンのみにしても、UIKit側に
+/// 一度作られたタブ項目のタイトルは残ることがあるため、
+/// 実物のUITabBarを探して項目のタイトルを直接消す。
+/// 既存デザインではシステムタブバー自体を隠して自前バーに
+/// 替えるので、タイトルを戻す必要はない。旧iOSでは
+/// enabledが常にfalseで何もしない
+private struct TabBarTitleHider: UIViewRepresentable {
+    var enabled: Bool
+
+    /// 予約中の走査。更新のたびに全階層走査を3回分
+    /// 積まないよう、前回分を取り消してから予約する
+    final class Coordinator {
+        var pending: [DispatchWorkItem] = []
+
+        func cancelPending() {
+            pending.forEach { $0.cancel() }
+            pending = []
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        apply(from: view, coordinator: context.coordinator)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        apply(from: view, coordinator: context.coordinator)
+    }
+
+    static func dismantleUIView(_ view: UIView,
+                                coordinator: Coordinator) {
+        coordinator.cancelPending()
+    }
+
+    private func apply(from view: UIView,
+                       coordinator: Coordinator) {
+        coordinator.cancelPending()
+        guard enabled else { return }
+        // タブバーがまだ階層に入っていない／項目が作り直された
+        // 直後の場合があるため、見つからない・タイトルが
+        // 残っていた時だけ少し置いてもう一度当てる。
+        // 既に消えている通常時は走査1回で終わる
+        schedule(from: view, coordinator: coordinator,
+                 delay: 0, retry: true)
+    }
+
+    private func schedule(from view: UIView,
+                          coordinator: Coordinator,
+                          delay: TimeInterval, retry: Bool) {
+        let work = DispatchWorkItem { [weak view] in
+            guard let view else { return }
+            guard let window = view.window,
+                  let tabBar = Self.findTabBar(in: window)
+            else {
+                if retry {
+                    schedule(from: view,
+                             coordinator: coordinator,
+                             delay: 0.35, retry: false)
+                }
+                return
+            }
+            var hadTitle = false
+            for item in tabBar.items ?? [] {
+                if item.title != nil {
+                    item.title = nil
+                    hadTitle = true
+                }
+            }
+            if retry, hadTitle {
+                schedule(from: view, coordinator: coordinator,
+                         delay: 0.35, retry: false)
+            }
+        }
+        coordinator.pending.append(work)
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + delay, execute: work)
+    }
+
+    private static func findTabBar(in view: UIView) -> UITabBar? {
+        if let tabBar = view as? UITabBar {
+            return tabBar
+        }
+        for subview in view.subviews {
+            if let tabBar = findTabBar(in: subview) {
+                return tabBar
+            }
+        }
+        return nil
+    }
+}
+
+/// 公式風Liquid Glassタブバー本体。ドラッグ状態と実験設定の
+/// 購読をこのビューに閉じ、指追従・設定変更でRootView全体
+/// （タブ中身含む）が再評価されないようにする
+private struct OfficialTabBarView: View {
+    let items: [(icon: String, label: String)]
+    let musicMode: Bool
+    let displaySelected: Int
+    let accountAvatarURL: URL?
+    let onTap: (Int) -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    // 公式風タブバー実験設定（設定→その他→実験）。
+    // AppStorageで直接監視し、変更を即時反映する
+    @AppStorage(Settings.officialTabDarkTintKey)
+    private var officialTabDarkTint = YTExperimentDefaults.officialTabDarkTint
+    @AppStorage(Settings.officialTabDarkGlossTopKey)
+    private var officialTabDarkGlossTop = YTExperimentDefaults.officialTabDarkGlossTop
+    @AppStorage(Settings.officialTabDarkGlossMiddleKey)
+    private var officialTabDarkGlossMiddle = YTExperimentDefaults.officialTabDarkGlossMiddle
+    @AppStorage(Settings.officialTabDarkGlossBottomKey)
+    private var officialTabDarkGlossBottom = YTExperimentDefaults.officialTabDarkGlossBottom
+    @AppStorage(Settings.officialTabDarkRimTopKey)
+    private var officialTabDarkRimTop = YTExperimentDefaults.officialTabDarkRimTop
+    @AppStorage(Settings.officialTabDarkRimMiddleKey)
+    private var officialTabDarkRimMiddle = YTExperimentDefaults.officialTabDarkRimMiddle
+    @AppStorage(Settings.officialTabDarkRimBottomKey)
+    private var officialTabDarkRimBottom = YTExperimentDefaults.officialTabDarkRimBottom
+    @AppStorage(Settings.officialTabDarkPillKey)
+    private var officialTabDarkPill = YTExperimentDefaults.officialTabDarkPill
+    @AppStorage(Settings.officialTabDarkPillRimKey)
+    private var officialTabDarkPillRim = YTExperimentDefaults.officialTabDarkPillRim
+    @AppStorage(Settings.officialTabDarkShadowKey)
+    private var officialTabDarkShadow = YTExperimentDefaults.officialTabDarkShadow
+    @AppStorage(Settings.officialTabLightTintKey)
+    private var officialTabLightTint = YTExperimentDefaults.officialTabLightTint
+    @AppStorage(Settings.officialTabLightGlossTopKey)
+    private var officialTabLightGlossTop = YTExperimentDefaults.officialTabLightGlossTop
+    @AppStorage(Settings.officialTabLightGlossMiddleKey)
+    private var officialTabLightGlossMiddle = YTExperimentDefaults.officialTabLightGlossMiddle
+    @AppStorage(Settings.officialTabLightGlossBottomKey)
+    private var officialTabLightGlossBottom = YTExperimentDefaults.officialTabLightGlossBottom
+    @AppStorage(Settings.officialTabLightRimTopKey)
+    private var officialTabLightRimTop = YTExperimentDefaults.officialTabLightRimTop
+    @AppStorage(Settings.officialTabLightRimMiddleKey)
+    private var officialTabLightRimMiddle = YTExperimentDefaults.officialTabLightRimMiddle
+    @AppStorage(Settings.officialTabLightRimBottomKey)
+    private var officialTabLightRimBottom = YTExperimentDefaults.officialTabLightRimBottom
+    @AppStorage(Settings.officialTabLightPillKey)
+    private var officialTabLightPill = YTExperimentDefaults.officialTabLightPill
+    @AppStorage(Settings.officialTabLightPillRimKey)
+    private var officialTabLightPillRim = YTExperimentDefaults.officialTabLightPillRim
+    @AppStorage(Settings.officialTabLightShadowKey)
+    private var officialTabLightShadow = YTExperimentDefaults.officialTabLightShadow
+    @AppStorage(Settings.officialTabSaturationKey)
+    private var officialTabSaturation = YTExperimentDefaults.officialTabSaturation
+    @AppStorage(Settings.officialTabRimWidthKey)
+    private var officialTabRimWidth = YTExperimentDefaults.officialTabRimWidth
+    @AppStorage(Settings.officialTabPillRimWidthKey)
+    private var officialTabPillRimWidth = YTExperimentDefaults.officialTabPillRimWidth
+    @AppStorage(Settings.officialTabInactiveIconOpacityKey)
+    private var officialTabInactiveIconOpacity = YTExperimentDefaults.officialTabInactiveIconOpacity
+    /// 公式風タブバーを指で押さえている／横スライド中か。
+    /// 選択ピルが指位置へ追従し、離した位置のタブで確定する
+    @State private var officialTabDragging = false
+    /// スライド中の選択ピル中心x（バー内座標）。nilなら
+    /// 選択中タブの中心に置く
+    @State private var officialTabDragCenterX: CGFloat?
+    /// 公式風タブバーの選択ピルが今置かれているタブ。
+    /// 画面の中身はスライドさせず即時切替にし、ピルだけを
+    /// 旧タブ位置から新タブ位置へタブ順の方向
+    /// （右のタブへは右へ、左のタブへは左へ）滑らせるため、
+    /// 選択状態とは分けて保持する
+    @State private var officialPillIndex = 0
+
+    init(items: [(icon: String, label: String)],
+         musicMode: Bool,
+         displaySelected: Int,
+         accountAvatarURL: URL?,
+         onTap: @escaping (Int) -> Void) {
+        self.items = items
+        self.musicMode = musicMode
+        self.displaySelected = displaySelected
+        self.accountAvatarURL = accountAvatarURL
+        self.onTap = onTap
+        // バーが作り直された時（デザイン切替等）もピルを
+        // 現在の選択位置から始める
+        _officialPillIndex = State(initialValue: displaySelected)
+    }
+
+    /// バーのアイコン。マイページだけアカウントアイコンに
+    /// 替え、未ログイン・未取得時は人物アイコンに戻す
+    @ViewBuilder
+    private func tabIcon(index: Int, icon: String,
+                         iconSize: CGFloat,
+                         avatarSize: CGFloat,
+                         weight: Font.Weight = .regular)
+        -> some View {
+        if !musicMode, index == 4, let url = accountAvatarURL {
+            AvatarView(url: url, size: avatarSize)
+        } else {
+            Image(systemName: icon)
+                .font(.system(size: iconSize, weight: weight))
+        }
+    }
+
+    /// 実験設定の値を表示範囲内へ収める（保存値が範囲外でも
+    /// 色や線幅が破綻しないようにする）
+    private func officialTabValue(_ value: Double,
+                                  _ range: ClosedRange<Double>)
+        -> Double {
+        min(max(value, range.lowerBound), range.upperBound)
+    }
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        return GeometryReader { geo in
+            let count = max(items.count, 1)
+            let spacing: CGFloat = 2
+            let itemWidth = (geo.size.width - 20
+                - spacing * CGFloat(count - 1))
+                / CGFloat(count)
+            let step = itemWidth + spacing
+            let firstCenter = 10 + itemWidth / 2
+            let lastCenter = firstCenter
+                + step * CGFloat(count - 1)
+            // ピル位置は選択状態でなくofficialPillIndexで
+            // 決める。選択切替はアニメーション無し（画面を
+            // スライドさせない）でも、ピルだけ旧位置から
+            // 新位置へタブ順の方向に滑る
+            let pillIndex = min(max(officialPillIndex, 0),
+                                count - 1)
+            let pillCenterX = officialTabDragCenterX
+                ?? (firstCenter
+                    + step * CGFloat(pillIndex))
+            // 指位置に一番近いタブ（スライド中の強調と
+            // 離した時の確定先）
+            let nearestIndex = min(
+                max(Int(((pillCenterX - firstCenter) / step)
+                            .rounded()), 0),
+                count - 1)
+            let activeIndex = officialTabDragging
+                ? nearestIndex : displaySelected
+            ZStack {
+                // ガラス面＋光沢。アイコンの下に敷くため、
+                // 光沢グラデーションでアイコンが洗われない
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .ytGlassCapsule(
+                        fallback: Color.black.opacity(0.45),
+                        interactive: true,
+                        officialTabBar: true,
+                        officialTabBarTintOpacity:
+                            officialTabValue(
+                                dark ? officialTabDarkTint
+                                     : officialTabLightTint,
+                                0...0.9))
+                    .saturation(officialTabValue(
+                        officialTabSaturation, 0.5...2))
+                    // 乗算の薄いグレーを重ねたらバー全体が
+                    // 真っ白になった（ガラスの背景ぼかしは
+                    // 同じ合成グループに無く、乗算先が背景に
+                    // ならなかった）ため外した。暗くするのは
+                    // clearガラス＋tintだけに任せる
+                    .overlay {
+                        Capsule().fill(LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(
+                                          officialTabValue(
+                                              dark
+                                              ? officialTabDarkGlossTop
+                                              : officialTabLightGlossTop,
+                                              0...0.5)),
+                                      location: 0),
+                                .init(color: Color.white.opacity(
+                                          officialTabValue(
+                                              dark
+                                              ? officialTabDarkGlossMiddle
+                                              : officialTabLightGlossMiddle,
+                                              0...0.5)),
+                                      location: 0.30),
+                                .init(color: Color.clear,
+                                      location: 0.60),
+                                .init(color: Color.black.opacity(
+                                          officialTabValue(
+                                              dark
+                                              ? officialTabDarkGlossBottom
+                                              : officialTabLightGlossBottom,
+                                              0...0.5)),
+                                      location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom))
+                    }
+                    .overlay {
+                        // 縁ハイライト（リムライト）。画像通り
+                        // 細く薄くし、白枠に見せない
+                        Capsule().stroke(LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(
+                                          officialTabValue(
+                                              dark
+                                              ? officialTabDarkRimTop
+                                              : officialTabLightRimTop,
+                                              0...0.9)),
+                                      location: 0),
+                                .init(color: Color.white.opacity(
+                                          officialTabValue(
+                                              dark
+                                              ? officialTabDarkRimMiddle
+                                              : officialTabLightRimMiddle,
+                                              0...0.9)),
+                                      location: 0.45),
+                                .init(color: Color.white.opacity(
+                                          officialTabValue(
+                                              dark
+                                              ? officialTabDarkRimBottom
+                                              : officialTabLightRimBottom,
+                                              0...0.9)),
+                                      location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom),
+                            lineWidth: CGFloat(
+                                officialTabValue(
+                                    officialTabRimWidth, 0...3)))
+                    }
+                    .shadow(
+                        color: Color.black.opacity(
+                            officialTabValue(
+                                dark ? officialTabDarkShadow
+                                     : officialTabLightShadow,
+                                0...0.6)),
+                        radius: 10, y: 3)
+                // 選択ピル。スライド中は指中心へそのまま
+                // 追従し、少しだけ膨らむ。離すと確定先の
+                // 中心へバネで収まる
+                Capsule()
+                    .fill(dark
+                          ? Color.white.opacity(
+                              officialTabValue(
+                                  officialTabDarkPill, 0...0.5))
+                          : Color.black.opacity(
+                              officialTabValue(
+                                  officialTabLightPill, 0...0.5)))
+                    .overlay {
+                        Capsule().stroke(
+                            Color.white.opacity(
+                                officialTabValue(
+                                    dark
+                                    ? officialTabDarkPillRim
+                                    : officialTabLightPillRim,
+                                    0...0.5)),
+                            lineWidth: CGFloat(
+                                officialTabValue(
+                                    officialTabPillRimWidth,
+                                    0...3)))
+                    }
+                    .frame(width: min(step * 1.16, 104),
+                           height: 44)
+                    .scaleEffect(
+                        x: officialTabDragging ? 1.03 : 1,
+                        y: officialTabDragging ? 1.05 : 1)
+                    .offset(x: pillCenterX - geo.size.width / 2)
+                    .animation(
+                        officialTabDragging
+                            ? Animation?.none
+                            : Animation.spring(
+                                response: 0.35,
+                                dampingFraction: 0.85),
+                        value: pillCenterX)
+                    .allowsHitTesting(false)
+                HStack(spacing: spacing) {
+                    ForEach(Array(items.enumerated()),
+                            id: \.offset) { index, item in
+                        // タップ確定は既存デザインと同じButtonで
+                        // 受ける。DragGestureのonEndedだけで受けると
+                        // スクロール中の再タップを取りこぼし、
+                        // 最上部へ戻らなかった。スライド確定は
+                        // 下の同時DragGestureが受け、重複は
+                        // タップ処理側で弾く
+                        Button {
+                            onTap(index)
+                        } label: {
+                        tabIcon(
+                            index: index,
+                            // 選択中は公式画像通り塗りアイコン
+                            icon: !musicMode
+                                && activeIndex == index
+                                && index != 2
+                                ? item.icon + ".fill"
+                                : item.icon,
+                            iconSize: !musicMode && index == 2
+                                ? 25 : 20,
+                            avatarSize: 27, weight: .medium)
+                            .foregroundColor(
+                                dark ? Color.white
+                                     : YTColor.primaryText)
+                            .opacity(activeIndex == index
+                                     ? 1
+                                     : officialTabValue(
+                                         officialTabInactiveIconOpacity,
+                                         0...1))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(
+                            item.label.isEmpty
+                                ? L("作成") : item.label)
+                        .accessibilityAddTraits(
+                            displaySelected == index
+                                ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, 10)
+                .animation(.easeInOut(duration: 0.15),
+                           value: activeIndex)
+            }
+            .frame(height: 50)
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        // タップ（ほぼ動かない）ではピルを
+                        // 指位置へ飛ばさない。離した時に旧タブ
+                        // 位置から確定先へ滑らせる。実際に
+                        // 横へ動かした時だけ指に追従する
+                        guard abs(value.translation.width) > 6
+                        else { return }
+                        officialTabDragging = true
+                        officialTabDragCenterX = min(
+                            max(value.location.x, firstCenter),
+                            lastCenter)
+                    }
+                    .onEnded { value in
+                        // バーから大きく外れて離したら
+                        // 確定せず、ピルは元のタブへ戻る
+                        let cancelled = value.location.y < -24
+                            || value.location.y > 74
+                        let index = min(
+                            max(Int(((value.location.x
+                                      - firstCenter) / step)
+                                        .rounded()), 0),
+                            count - 1)
+                        let wasDragging = officialTabDragging
+                        officialTabDragging = false
+                        officialTabDragCenterX = nil
+                        // ほぼ動かないタップはButton側で確定済み。
+                        // ここでは実際に滑らせた時だけ確定する
+                        if !cancelled, wasDragging {
+                            // ＋は選択にならないためピルは
+                            // 元のタブへ戻し、それ以外は確定先へ
+                            // タブ順の方向に滑らせる
+                            let target = !musicMode && index == 2
+                                ? displaySelected : index
+                            withAnimation(.spring(
+                                response: 0.35,
+                                dampingFraction: 0.85)) {
+                                officialPillIndex = target
+                            }
+                            onTap(index)
+                        }
+                    })
+        }
+        .frame(height: 50)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 4)
+        // Music切替で項目数が変わるため、スライド状態は
+        // 持ち越さず、ピルは切替先の選択位置へ置き直す
+        .onChange(of: musicMode) { _, _ in
+            officialTabDragging = false
+            officialTabDragCenterX = nil
+            officialPillIndex = displaySelected
+        }
+        // バー以外の経路（システムタブバー等）で選択が
+        // 変わった時も、ピルを旧位置から新位置へ滑らせる
+        .onChange(of: displaySelected) { _, newValue in
+            guard officialPillIndex != newValue else { return }
+            withAnimation(.spring(response: 0.35,
+                                  dampingFraction: 0.85)) {
+                officialPillIndex = newValue
+            }
+        }
+    }
+
+}
+
+/// Music⇔YTLite切替アニメーション。切替先の画面が
+/// フェード＋少し拡大／ロゴ位置からの
+/// 円形リビールのいずれかで現れる（設定で選択）。
+/// タブ中身は.hiddenで即時差し替えのため、旧画面との
+/// クロスフェードではなく新画面の出現アニメーション
+private struct ModeSwitchModifier: ViewModifier {
+    var phase: CGFloat
+    var style: String
+    var isMusic: Bool
+
+    func body(content: Content) -> some View {
+        switch style {
+        case "circle":
+            content
+                .opacity(phase)
+                .mask {
+                    GeometryReader { geo in
+                        let diameter = max(phase, 0.001)
+                            * hypot(geo.size.width,
+                                    geo.size.height) * 2
+                        Circle()
+                            .frame(width: diameter,
+                                   height: diameter)
+                            .position(x: 56, y: 70)
+                    }
+                }
+        case "none":
+            content
+        default:
+            // 縮小で浮いた端から背後が見えて黒帯にならないよう、
+            // 切替先の背景色を下敷きに敷いてから縮小する
+            content
+                // 少し大きい状態から等倍へ戻す。縮小側だと
+                // 上下端が浮いて黒帯になるため
+                .scaleEffect(1.02 - 0.02 * phase)
+                .opacity(phase)
+                .background(isMusic ? Color.black
+                            : YTColor.background)
+        }
+    }
+}
+
+/// Music⇔YTLite切替の直後かどうか（ロゴ形状モーフ用）
+enum ModeSwitchTracker {
+    static var lastSwitchAt = Date.distantPast
+    static var justSwitched: Bool {
+        Date().timeIntervalSince(lastSwitchAt) < 1
+    }
+}
+
+/// 左上ロゴ。切替直後だけ、相手側の形（角丸長方形34×24⇔
+/// 円28）から自分の形へモーフする。三角の中心は固定
+struct ModeLogoView: View {
+    var isMusic: Bool
+    @State private var phase: CGFloat = 1
+
+    private func lerp(_ from: CGFloat, _ to: CGFloat) -> CGFloat {
+        from + (to - from) * phase
+    }
+
+    var body: some View {
+        let width = isMusic ? lerp(34, 28) : lerp(28, 34)
+        let height = isMusic ? lerp(24, 28) : lerp(28, 24)
+        let radius = isMusic ? lerp(6, 14) : lerp(14, 6)
+        ZStack {
+            RoundedRectangle(cornerRadius: radius)
+                .fill(Color(red: 1.0, green: 0.0, blue: 0.0))
+                .frame(width: width, height: height)
+            Image(systemName: "play.fill")
+                .font(.system(size: 12))
+                .foregroundColor(.white)
+                .offset(x: 1)
+        }
+        .frame(width: 34, height: 28)
+        .onAppear {
+            guard ModeSwitchTracker.justSwitched else {
+                phase = 1
+                return
+            }
+            phase = 0
+            withAnimation(.easeInOut(duration: 0.35)) {
+                phase = 1
+            }
+        }
+    }
+}
+
+/// 左上ロゴの文字（両モードで書体・位置を揃える）
+struct ModeLogoTextView: View {
+    var text: String
+    var color: Color
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.system(size: 22, weight: .bold))
+            .tracking(-0.5)
+            .foregroundColor(color)
+            .lineLimit(1)
+    }
+}

@@ -1,0 +1,4817 @@
+import SwiftUI
+import UIKit
+import AVFoundation
+
+/// 設定の説明文。常時出さずⓘからシートで出す
+private struct SettingsInfo: Identifiable {
+    var title: String
+    var message: String
+    var id: String { title + message }
+}
+
+private struct PulsingDot: View {
+    @State private var pulsing = false
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    var body: some View {
+        ZStack {
+            if !reduceMotion {
+                Circle().fill(Color.green.opacity(0.5))
+                    .frame(width: 8, height: 8)
+                    .scaleEffect(pulsing ? 2.2 : 1)
+                    .opacity(pulsing ? 0 : 0.7)
+            }
+            Circle().fill(Color.green)
+                .frame(width: 8, height: 8)
+        }
+        .frame(width: 12, height: 12)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeOut(duration: 1.4)
+                .repeatForever(autoreverses: false)) {
+                pulsing = true
+            }
+        }
+        .onDisappear {
+            // 無限アニメーションを画面外に残さない
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { pulsing = false }
+        }
+    }
+}
+
+private struct SettingsInfoButton: View {
+    var action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "info.circle")
+                .font(.footnote)
+                .foregroundColor(YTColor.secondaryText.opacity(0.55))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L("詳細"))
+    }
+}
+
+// MARK: - 作成シート（＋ボタン、公式方式）
+
+struct CreateSheetView: View {
+    @State private var alertMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: L("作成"))
+                .font(.headline)
+                .foregroundColor(YTColor.primaryText)
+                .padding(.horizontal, 20)
+                .padding(.top, 20)
+                .padding(.bottom, 12)
+
+            createRow(icon: "bolt.fill", label: L("ショート動画を作成"))
+            createRow(icon: "arrow.up.circle", label: L("動画をアップロード"))
+            createRow(icon: "dot.radiowaves.left.and.right", label: L("ライブ配信を開始"))
+            createRow(icon: "square.and.pencil", label: L("投稿を作成"))
+            createRow(icon: "list.bullet.rectangle",
+                      label: L("再生リストを作成"))
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(YTColor.background)
+        .alert("YTLite", isPresented: Binding(
+            get: { alertMessage != nil },
+            set: { if !$0 { alertMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { alertMessage = nil }
+        } message: {
+            Text(alertMessage ?? "")
+        }
+    }
+
+    private func createRow(icon: String, label: String,
+                           action: (() -> Void)? = nil) -> some View {
+        Button {
+            if let action {
+                action()
+            } else {
+                alertMessage = Lf("「%@」は未対応です。", "\(label)")
+            }
+        } label: {
+            HStack(spacing: 18) {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .foregroundColor(YTColor.primaryText)
+                    .frame(width: 28)
+                Text(label)
+                    .font(.subheadline)
+                    .foregroundColor(YTColor.primaryText)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 登録チャンネル
+
+struct SubscriptionsView: View {
+    @Binding var selectedTab: Int
+    /// 左上ロゴタップでMusic専用UIへ切り替える（ホームと同じ）
+    var onLogoTap: () -> Void = {}
+    var scrollTopSignal: Int = 0
+    @State private var showSearch = false
+    @EnvironmentObject private var session: PlaybackSession
+    @Environment(\.ytCustomTabBarBottomInset)
+    private var tabBarBottomInset
+    @State private var videos: [VideoItem] = FeedCache.load("subscriptions")
+    @State private var continuation: String?
+    @State private var isLoading = false
+    @State private var isLoadingMore = false
+    @State private var errorMessage: String?
+    /// オフライン時は脚注の生エラー文を出さない
+    @ObservedObject private var offlineState = OfflineState.shared
+    @State private var path: [Route] = []
+    @State private var selectedFilter = "すべて"
+    @State private var selectedChannelID: String? = nil
+    /// 続きを読み込んでも絞り込み結果が増えなかった状態。
+    /// 最下部が見えたまま自動で読み込み続けると、該当動画が
+    /// 無いチャンネルで延々と通信してしまうため止め、
+    /// 「続きを読み込む」ボタンで手動に切り替える
+    @State private var bottomLoadStalled = false
+    /// 登録チャンネル全一覧（横並びアイコンを全部出すため。
+    /// フィードに現れるチャンネルだけでは新着が無いチャンネルが
+    /// 出てこなかった）。取得失敗時はフィード分だけで表示する
+    @State private var allChannels: [ChannelItem] = []
+    @State private var allChannelsLoaded = false
+    /// チャンネル選択時にそのチャンネルから直接読み込んだ動画。
+    /// フィードに無いチャンネルでも選べば動画が出るようにする。
+    /// チャンネルIDごとに保持し、再選択時は取り直さない
+    @State private var channelVideos: [String: [VideoItem]] = [:]
+    /// 選択チャンネルのライブ中動画（ライブタブから。動画タブや
+    /// フィードに現れないライブを「ライブ」絞り込みで出すため）
+    @State private var channelLiveVideos: [String: [VideoItem]] = [:]
+    @State private var channelContinuations: [String: String] = [:]
+    /// チャンネル別保持の利用順（上限を超えたら古い順に捨てる。
+    /// 再選択時に取り直さないための保持なので、捨てた分は
+    /// 次回選択時に取り直すだけ）
+    @State private var channelCacheOrder: [String] = []
+    /// 全登録チャンネルライブ確認の結果。タブ表示時と
+    /// 「ライブ」チップ押下時に確認する。
+    /// 登録フィードは開始時刻順のため、数ヶ月前から続く長期
+    /// ライブは初期ページに現れない。各チャンネルのライブタブを
+    /// 直接確認して拾い、絞り込み一覧とアバター赤丸へ統合する
+    @State private var allLiveVideos: [VideoItem] = []
+    @State private var liveSweepAt: Date?
+    @State private var isLiveSweeping = false
+    /// 全確認のキャッシュ時間。タブ表示・チップ押下のたびに
+    /// 再確認しない（全チャンネル分の通信を繰り返さないため）
+    private static let liveSweepCacheSeconds: TimeInterval = 600
+    @State private var loadingChannelIDs: Set<String> = []
+    @State private var channelLoadFailed: Set<String> = []
+    @ObservedObject private var avatarStore = AvatarStore.shared
+    /// アバター行＋チップ行の一体畳み用（共通部品）。
+    /// 境目はチップ行と一覧の間で、プル時は一覧だけ
+    /// 下がり、スピナーがチップの下に出る
+    // 購読するとスクロール量の変化で一覧全体が
+    // 再評価されるため、保持だけして購読しない
+    @State private var headerState =
+        CollapsingHeaderState()
+
+    /// 青バッジ（新着の青い点）用。チャンネルごとに最後に
+    /// アバター選択で見た時刻（epoch秒）をローカル保存し、
+    /// それより新しい動画がフィードにあるチャンネルに付ける
+    private static let channelLastSeenKey = "ytlite.subsChannelLastSeenAt"
+    private static let channelSeenInitializedKey =
+        "ytlite.subsChannelSeenInitialized"
+    @State private var channelLastSeenAt: [String: Double] =
+        SubscriptionsView.loadChannelLastSeenAt()
+    /// 初回初期化が済んだか。済むまではバッジを出さない
+    /// （初回に全部へ付くのを防ぐ）
+    @State private var channelSeenInitialized =
+        UserDefaults.standard.bool(
+            forKey: SubscriptionsView.channelSeenInitializedKey)
+
+    private static func loadChannelLastSeenAt() -> [String: Double] {
+        guard let data = UserDefaults.standard.data(
+                forKey: channelLastSeenKey),
+              let decoded = try? JSONDecoder().decode(
+                [String: Double].self, from: data) else { return [:] }
+        return decoded
+    }
+
+    private func saveChannelLastSeenAt() {
+        // 永続化する記録に上限を付ける（古い順に落とす。
+        // 落ちたチャンネルは記録なし＝新着扱いに戻るが、
+        // 1000チャンネルを超えた場合だけ）
+        if channelLastSeenAt.count > 1000 {
+            channelLastSeenAt = Dictionary(
+                uniqueKeysWithValues: channelLastSeenAt
+                    .sorted { $0.value < $1.value }
+                    .suffix(1000)
+                    .map { ($0.key, $0.value) })
+        }
+        if let data = try? JSONEncoder().encode(channelLastSeenAt) {
+            UserDefaults.standard.set(data, forKey: Self.channelLastSeenKey)
+        }
+    }
+
+    /// アバター選択でそのチャンネルを見たら新着扱いを消す
+    private func markChannelSeen(_ channelID: String) {
+        channelLastSeenAt[channelID] = Date().timeIntervalSince1970
+        saveChannelLastSeenAt()
+    }
+
+    /// フィード内のチャンネルごとの最新投稿日時（推定）。
+    /// 投稿時刻は相対表記中心のため推定値で比べる
+    private var latestPublishedAtByChannel: [String: Date] {
+        var result: [String: Date] = [:]
+        for video in videos
+        where !video.channelID.isEmpty || !video.channelTitle.isEmpty {
+            guard let date = video.publishedAt
+                ?? Format.estimatedPublishedDate(
+                    text: video.publishedText) else { continue }
+            let key = video.channelID.isEmpty
+                ? "title:" + video.channelTitle : video.channelID
+            if let current = result[key], current >= date {
+                continue
+            }
+            result[key] = date
+        }
+        return result
+    }
+
+    private func hasNewVideos(channelID: String,
+                              latest: [String: Date]) -> Bool {
+        guard channelSeenInitialized,
+              selectedChannelID != channelID,
+              let latestDate = latest[channelID] else { return false }
+        let lastSeen = channelLastSeenAt[channelID] ?? 0
+        return latestDate.timeIntervalSince1970 > lastSeen
+    }
+
+    private let api = InnerTubeData()
+    private let filters = ["すべて", "今日", "動画", "ショート", "ライブ",
+                           "続きを見る", "未視聴"]
+
+    private var filteredVideos: [VideoItem] {
+        var result = videos
+        if selectedChannelID == nil {
+            // 登録フィードは「関連度順」の棚が先頭に来るため、
+            // そのまま並べると数時間前の新着が1日前の動画より
+            // 下に埋もれる。チャンネル選択で直接取った分も
+            // 合わせて、投稿時刻の新しい順に並べ替える
+            var seen = Set<String>()
+            result = (videos
+                + allLiveVideos
+                + channelLiveVideos.values.flatMap { $0 }
+                + channelVideos.values.flatMap { $0 })
+                .filter { seen.insert($0.id).inserted }
+            // 比較のたびに相対時刻を解析しないよう、
+            // 投稿時刻は動画ごとに1回だけ求めて並べる
+            // （ライブ開始時刻も投稿時刻と同じ扱い）
+            result = result.map { video in
+                (video: video,
+                 date: video.publishedAt
+                     ?? Format.estimatedPublishedDate(
+                         text: video.publishedText)
+                     ?? .distantPast)
+            }.sorted { $0.date > $1.date }.map { $0.video }
+        }
+        if let selectedChannelID {
+            // そのチャンネルから直接読み込んだ分（ライブ中→新着順）を
+            // 先に、フィード内にだけある分を後ろに足す
+            var seen = Set<String>()
+            result = ((channelLiveVideos[selectedChannelID] ?? [])
+                + (channelVideos[selectedChannelID] ?? [])
+                + videos.filter { $0.channelID == selectedChannelID })
+                .filter { seen.insert($0.id).inserted }
+        }
+        // 手元データでの絞り込み（視聴済みIDの集合は
+        // 「未視聴」の時だけ作る。履歴500件分の集合構築を
+        // 他の絞り込み・再描画のたびに繰り返さない）
+        func isShort(_ video: VideoItem) -> Bool {
+            !video.isLive && (video.durationSeconds ?? .max) <= 180
+        }
+        func isToday(_ video: VideoItem) -> Bool {
+            if let publishedAt = video.publishedAt {
+                return Calendar.current.isDateInToday(publishedAt)
+            }
+            let text = video.publishedText ?? ""
+            return text.contains("秒前") || text.contains("分前")
+                || text.contains("時間前")
+        }
+        switch selectedFilter {
+        case "今日": return result.filter(isToday)
+        case "ライブ":
+            // フィード内のライブに、全確認で拾った分（長期ライブ
+            // 含む）を足す。チャンネル選択中はその分だけ
+            var seen = Set<String>()
+            let swept = allLiveVideos.filter {
+                selectedChannelID == nil
+                    || $0.channelID == selectedChannelID
+            }
+            return (result.filter(\.isLive) + swept)
+                .filter { seen.insert($0.id).inserted }
+        case "動画": return result.filter { !$0.isLive && !isShort($0) }
+        case "ショート": return result.filter(isShort)
+        case "続きを見る":
+            // サーバー視聴進捗％が0超〜95%未満のものだけ
+            return result.filter {
+                guard let percent = $0.watchedPercent else { return false }
+                return percent > 0 && percent < 95
+            }
+        case "未視聴":
+            let watchedIDs = Set(
+                LocalWatchHistory.records.map(\.video.id))
+            return result.filter { !watchedIDs.contains($0.id) }
+        default: return result
+        }
+    }
+
+    /// フィードに現れるチャンネル（公式の上部アバター行用、出現順）
+    private var feedChannels: [(id: String, title: String, avatar: URL?, isLive: Bool)] {
+        // 既出チャンネルの位置を辞書で引く（動画ごとに
+        // 結果一覧を線形探索すると動画数×チャンネル数になる）
+        var indexByChannelID: [String: Int] = [:]
+        var result: [(id: String, title: String, avatar: URL?, isLive: Bool)] = []
+        for video in videos
+        where !video.channelID.isEmpty || !video.channelTitle.isEmpty {
+            let key = video.channelID.isEmpty
+                ? "title:" + video.channelTitle : video.channelID
+            if let index = indexByChannelID[key] {
+                // 後からライブ動画が現れたら、そのチャンネルをライブ中にする
+                if video.isLive {
+                    result[index].isLive = true
+                }
+            } else {
+                indexByChannelID[key] = result.count
+                result.append((key, video.channelTitle,
+                               video.channelAvatarURL, video.isLive))
+            }
+        }
+        return result
+    }
+
+    /// 横並びアイコン用。フィードに現れるチャンネルを出現順で先に
+    /// （ライブ中表示のため）、残りの登録チャンネルを一覧順に足して
+    /// 全部出す。ただしフィード（FEsubscriptions）にはおすすめ等の
+    /// 未登録チャンネルの動画が混ざることがあり、無条件に並べると
+    /// 登録してないチャンネルのアイコンが出てしまうため、登録一覧が
+    /// 取れている時は一覧に含まれるチャンネルだけを出す。
+    /// 一覧取得に失敗した時だけ従来通りフィード分で表示する
+    private func displayChannels(
+        latest: [String: Date]
+    ) -> [(id: String, title: String, avatar: URL?, isLive: Bool)] {
+        // 全確認・選択時取得でライブ中と分かったチャンネル
+        // （フィードに現れない長期ライブの赤丸用）
+        var liveIDs = Set(allLiveVideos.map(\.channelID))
+        for (channelID, live) in channelLiveVideos where !live.isEmpty {
+            liveIDs.insert(channelID)
+        }
+        let listed = Dictionary(allChannels.map { ($0.id, $0) },
+                                uniquingKeysWith: { first, _ in first })
+        let filterByList = allChannelsLoaded && !allChannels.isEmpty
+        var seen = Set<String>()
+        var result: [(id: String, title: String, avatar: URL?, isLive: Bool)] = []
+        let listedByTitle = Dictionary(
+            allChannels.filter { !$0.title.isEmpty }
+                .map { ($0.title, $0) },
+            uniquingKeysWith: { first, _ in first })
+        for channel in feedChannels {
+            // channelIDが取れない動画はタイトルで一覧と照合する
+            let resolvedID = channel.id.hasPrefix("title:")
+                ? (listedByTitle[channel.title]?.id ?? channel.id)
+                : channel.id
+            if filterByList && listed[resolvedID] == nil { continue }
+            seen.insert(resolvedID)
+            let item = listed[resolvedID]
+            result.append((resolvedID,
+                           channel.title.isEmpty ? (item?.title ?? "") : channel.title,
+                           channel.avatar ?? item?.avatarURL,
+                           channel.isLive || liveIDs.contains(channel.id)))
+        }
+        // タイトルが取れない項目はID照合用に含めているだけなので、
+        // アイコン行には出さない（フィード側で名前が取れていれば
+        // 上のループで出る）
+        for item in allChannels
+        where !item.id.isEmpty && !item.title.isEmpty
+            && !seen.contains(item.id) {
+            seen.insert(item.id)
+            result.append((item.id, item.title, item.avatarURL,
+                           liveIDs.contains(item.id)))
+        }
+        // フィード出現順は厳密な新着順ではないため、
+        // 各チャンネルの最新動画時刻で並べ替える。
+        // ライブ開始時刻も通常動画の投稿時刻と同じ扱いで、
+        // 新しい方をそのチャンネルの時刻にする
+        func latestDate(_ channel: (id: String, title: String,
+                                    avatar: URL?, isLive: Bool)) -> Date {
+            latest[channel.id]
+                ?? latest["title:" + channel.title]
+                ?? .distantPast
+        }
+        var liveStart: [String: Date] = [:]
+        for video in allLiveVideos
+            + channelLiveVideos.values.flatMap({ $0 })
+            + videos.filter(\.isLive)
+        where !video.channelID.isEmpty {
+            guard let date = video.publishedAt
+                ?? Format.estimatedPublishedDate(
+                    text: video.publishedText) else { continue }
+            if let current = liveStart[video.channelID],
+               current >= date { continue }
+            liveStart[video.channelID] = date
+        }
+        // 比較のたびに辞書引きを繰り返さないよう、
+        // 活動時刻はチャンネルごとに1回だけ求める
+        return result.map { channel in
+            (channel: channel,
+             date: max(latestDate(channel),
+                       liveStart[channel.id] ?? .distantPast))
+        }.sorted { $0.date > $1.date }.map { $0.channel }
+    }
+
+    /// 最下部で続きを読み込めるか（選択チャンネルの続き優先）
+    private var hasMoreToLoad: Bool {
+        if let selectedChannelID, selectedFilter != "ライブ",
+           channelContinuations[selectedChannelID] != nil {
+            return true
+        }
+        return continuation != nil
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            // 固定上部はホームと同じロゴ＋虫眼鏡＋歯車
+            // （カテゴリチップは付けない）。safeAreaInsetで
+            // 浮かせ、フィードがその下をスクロールする形。
+            // 背景はホーム上部と同じすりガラスで、デザインに
+            // よらず同じ質感。アバター横並び・絞り込みチップは
+            // content側で固定表示し、動画一覧だけスクロールする
+            VStack(spacing: 0) {
+                content
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                YTLogoSearchBar(onLogoTap: onLogoTap,
+                                onSearchTap: { showSearch = true },
+                                onLoginScopeChanged: {
+                    // 設定でログイン状態が変わったら、旧アカウントの
+                    // 保持分（チャンネル別動画・ライブ確認等）を捨てて
+                    // 取り直す（Music側の歯車と同じ扱い）
+                    selectedChannelID = nil
+                    channelVideos = [:]
+                    channelLiveVideos = [:]
+                    channelContinuations = [:]
+                    channelCacheOrder = []
+                    allLiveVideos = []
+                    liveSweepAt = nil
+                    if Settings.isLoggedIn {
+                        Task { await load(forceRefresh: true) }
+                    } else {
+                        videos = []
+                        allChannels = []
+                        allChannelsLoaded = false
+                        continuation = nil
+                    }
+                })
+                .background {
+                    YTFrostedBackground()
+                        .ignoresSafeArea(edges: .top)
+                }
+            }
+            // 検索はホームと同じ同一階層オーバーレイ
+            // （タブバーは残る、アニメーションなし）
+            .overlay {
+                if showSearch {
+                    SearchView(path: $path) {
+                        showSearch = false
+                    }
+                    .transition(.identity)
+                }
+            }
+            .animation(nil, value: showSearch)
+            .onChange(of: scrollTopSignal) { _, _ in
+                if showSearch { showSearch = false }
+            }
+            .background(YTColor.background)
+            .navigationBarHidden(true)
+            .navigationDestination(for: Route.self) { route in
+                RouteDestination(route: route, path: $path)
+            }
+            .task {
+                if Settings.isLoggedIn
+                    && (videos.isEmpty || (allChannels.isEmpty && !allChannelsLoaded)) {
+                    await load()
+                }
+                // 起動直後からこのタブなら赤丸用に確認する
+                if selectedTab == 3 {
+                    await sweepLiveOnTabShown()
+                }
+            }
+            .onChange(of: selectedTab) { _, tab in
+                if tab == 3 {
+                    Task { await sweepLiveOnTabShown() }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if !Settings.isLoggedIn {
+            Spacer()
+            VStack(spacing: 14) {
+                Image(systemName: "rectangle.stack")
+                    .font(.largeTitle)
+                    .foregroundColor(.gray)
+                Text(verbatim: L("登録チャンネルの新着"))
+                    .font(.headline)
+                    .foregroundColor(YTColor.primaryText)
+                Text(verbatim: L("ログインすると、登録チャンネルの新着動画がここに表示されます。\nマイページからログインしてください。"))
+                    .font(.footnote)
+                    .foregroundColor(YTColor.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 40)
+                Button(L("マイページで設定する")) { selectedTab = 4 }
+                    .font(.subheadline.bold())
+                    .foregroundColor(YTColor.background)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 10)
+                    .background(YTColor.primaryText)
+                    .cornerRadius(20)
+            }
+            Spacer()
+        } else if isLoading && videos.isEmpty && allChannels.isEmpty {
+            // アバター行が無いとヘッダーが縮んで、読み込み後に
+            // 跳ねるため、スケルトンで同じ高さを確保する
+            loadingHeader
+            Spacer()
+            ProgressView().tint(YTColor.primaryText)
+            Spacer()
+        } else if allChannelsLoaded && allChannels.isEmpty
+            && videos.isEmpty && !isLoading {
+            // 登録が無いだけの状態。取得失敗のエラー表示と分ける
+            Spacer()
+            VStack(spacing: 14) {
+                Image(systemName: "rectangle.stack")
+                    .font(.largeTitle)
+                    .foregroundColor(.gray)
+                Text(verbatim: L("登録チャンネルがありません"))
+                    .font(.headline)
+                    .foregroundColor(YTColor.primaryText)
+            }
+            Spacer()
+        } else if videos.isEmpty && allChannels.isEmpty && !isLoading {
+            loadingHeader
+            Spacer()
+            ErrorStateView(message: errorMessage ?? L("登録チャンネルの動画を取得できませんでした。")) {
+                Task { await load() }
+            }
+            Spacer()
+        } else {
+            ZStack(alignment: .top) {
+            ScrollViewReader { proxy in
+            ScrollView {
+                // アンカーはLazyVStackの外に置く。内側だと
+                // 画面外判定で位置更新が止まり、ヘッダーが
+                // 畳まなくなることがある
+                VStack(spacing: 0) {
+                // ヘッダーを重ねるための余白
+                CollapsingHeaderSpacer(state: headerState)
+                    .id("subs-top")
+                LazyVStack(spacing: 6) {
+                    if selectedFilter == "ライブ" && isLiveSweeping {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .tint(YTColor.primaryText)
+                            Text(verbatim: L("ライブを確認中…"))
+                                .font(.footnote)
+                                .foregroundColor(YTColor.secondaryText)
+                        }
+                        .padding(.vertical, 8)
+                    }
+                    let filtered = filteredVideos
+                    // 末尾判定はID集合で持つ（enumerated配列を
+                    // 再描画のたびに作り直さないため。絞り込み後の
+                    // 末尾で判定する点は従来通り）
+                    let tailIDs = Set(filtered.suffix(5).map(\.id))
+                    ForEach(filtered) { video in
+                        VideoCardView(video: video,
+                                      onVideoTap: { session.open(video) },
+                                      onLiveVideoTap: { session.open($0) }) { channelID in
+                            path.append(.channel(channelID))
+                        }
+                        .onAppear {
+                            if tailIDs.contains(video.id) {
+                                Task { await loadMore() }
+                            }
+                        }
+                    }
+                    if filtered.isEmpty && !hasMoreToLoad
+                        && !isLiveSweeping
+                        && !(selectedChannelID.map {
+                            loadingChannelIDs.contains($0)
+                        } ?? false) {
+                        Text(selectedChannelID != nil
+                             && channelLoadFailed.contains(selectedChannelID!)
+                             ? L("このチャンネルの動画を取得できませんでした")
+                             : (offlineState.isOffline
+                                ? L(Settings.offlineModeEnabled
+                                    ? "オフラインモードです"
+                                    : "オフラインです")
+                                : (selectedChannelID == nil
+                                   && videos.isEmpty
+                                   ? (errorMessage
+                                      ?? L("該当する動画がありません"))
+                                   : L("該当する動画がありません"))))
+                            .font(.footnote)
+                            .foregroundColor(YTColor.secondaryText)
+                            .padding(.vertical, 32)
+                    }
+                    if hasMoreToLoad && bottomLoadStalled {
+                        let loading = isLoadingMore
+                            || (selectedChannelID.map {
+                                loadingChannelIDs.contains($0)
+                            } ?? false)
+                        Button {
+                            bottomLoadStalled = false
+                            Task { await loadMore(fromBottom: true) }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if loading {
+                                    ProgressView()
+                                        .tint(YTColor.primaryText)
+                                }
+                                Text(verbatim: L("続きを読み込む"))
+                            }
+                            .font(.subheadline.bold())
+                            .foregroundColor(YTColor.primaryText)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 10)
+                            .background(YTColor.surfaceDim)
+                            .cornerRadius(20)
+                        }
+                        .disabled(loading)
+                        .opacity(loading ? 0.6 : 1)
+                        .padding(.vertical, 12)
+                    }
+                }
+                .padding(.top, 6)
+                .padding(.bottom, 16 + tabBarBottomInset)
+                }
+            }
+            .scrollBounceBehavior(.always)
+            .collapsingHeaderScroll(headerState)
+            .refreshable { await load(forceRefresh: true) }
+            .onChange(of: scrollTopSignal) { _, _ in
+                // 別ページを開いた状態でタブを押したらまずルートへ
+                // 戻る（マイページと同じ公式方式）
+                if !path.isEmpty {
+                    path = []
+                } else {
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        proxy.scrollTo("subs-top", anchor: .top)
+                    }
+                    // スクロールの慣性が残っていると1回目の
+                    // scrollToが打ち消されることがあるため、
+                    // 少し置いてもう一度寄せる（既に最上部なら
+                    // 見た目は変わらない）
+                    Task {
+                        try? await Task.sleep(
+                            nanoseconds: 300_000_000)
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo("subs-top",
+                                           anchor: .top)
+                        }
+                    }
+                }
+            }
+            }
+            CollapsingHeader(state: headerState) {
+                // キャッシュ動画があると上のスケルトン分岐に
+                // 入らず、アバター行だけフィード分で出て
+                // 後から増えて跳ねる。登録一覧が来るまでは
+                // ここでもスケルトンを出す
+                if isLoading && !allChannelsLoaded {
+                    loadingHeader
+                } else {
+                    VStack(spacing: 0) {
+                        channelAvatarRow
+                            .padding(.top, 7)
+                            .padding(.bottom, 6)
+                        filterChipsRow
+                    }
+                }
+            }
+            }
+        }
+    }
+
+    /// 読み込み中・エラー時のヘッダー。アバター行は
+    /// スケルトンで実物と同じ高さ（64＋名前＋余白）を
+    /// 確保し、絞り込みチップは実物を出す
+    private var loadingHeader: some View {
+        VStack(spacing: 0) {
+            // 実物と同じ横スクロール＋右端「すべて」の形にする。
+            // 素のHStackだと6件分（478pt）が画面幅を超えて
+            // はみ出し、レイアウトが崩れる
+            HStack(spacing: 0) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        ForEach(0..<6, id: \.self) { _ in
+                            VStack(spacing: 4) {
+                                Circle()
+                                    .fill(YTColor.surfaceDim)
+                                    .frame(width: 56, height: 56)
+                                    .frame(width: 64, height: 64)
+                                Capsule()
+                                    .fill(YTColor.surfaceDim)
+                                    .frame(width: 40, height: 10)
+                                    .frame(width: 64, height: 13)
+                            }
+                        }
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 8)
+                }
+                .scrollDisabled(true)
+                Text(verbatim: L("すべて"))
+                    .font(.system(size: 13))
+                    .foregroundColor(.blue)
+                    .fixedSize()
+                    .padding(.leading, 4)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 8)
+            }
+            .padding(.top, 7)
+            .padding(.bottom, 6)
+            filterChipsRow
+        }
+    }
+
+    /// 公式方式：上部に登録チャンネルのアバター横スクロール。
+    /// 右端の青文字「すべて」は公式iOS同様、横スクロール
+    /// しても右端に固定表示され、タップで全一覧へ行く
+    private var channelAvatarRow: some View {
+        let latestPublished = latestPublishedAtByChannel
+        let channels = displayChannels(latest: latestPublished)
+        return HStack(spacing: 0) {
+        ScrollView(.horizontal, showsIndicators: false) {
+            // 登録チャンネル全部を出すため、画面外まで全部作らない
+            LazyHStack(spacing: 16) {
+                ForEach(channels, id: \.id) { channel in
+                    Button {
+                        // 公式方式：タップでそのチャンネルの動画だけに絞り込む。
+                        // フィードに無いチャンネルでも、そのチャンネルの
+                        // 動画を直接読み込む
+                        if selectedChannelID == channel.id {
+                            selectedChannelID = nil
+                            // 見終わって外す時も既読時刻を進める
+                            markChannelSeen(channel.id)
+                        } else {
+                            selectedChannelID = channel.id
+                            markChannelSeen(channel.id)
+                            Task { await loadChannelVideos(channel.id) }
+                        }
+                        bottomLoadStalled = false
+                    } label: {
+                        VStack(spacing: 4) {
+                            AvatarView(
+                                url: channel.avatar
+                                    ?? avatarStore.avatarURL(for: channel.id),
+                                size: 56,
+                                initial: channel.title
+                            )
+                            .onAppear { avatarStore.request(channel.id) }
+                            // 公式方式：選択枠はアイコンぴったりではなく少し離して太めに
+                            .frame(width: 64, height: 64)
+                            .overlay {
+                                if selectedChannelID == channel.id {
+                                    Circle()
+                                        .stroke(YTColor.primaryText, lineWidth: 3)
+                                        .frame(width: 64, height: 64)
+                                }
+                            }
+                            // 右下の点は同じ場所で1つだけ。
+                            // ライブ中は赤丸を優先し、新着の青丸は出さない
+                            .overlay(alignment: .bottomTrailing) {
+                                if channel.isLive {
+                                    Circle()
+                                        .fill(Color.red)
+                                        .frame(width: 12, height: 12)
+                                        .overlay {
+                                            Circle().stroke(
+                                                YTColor.background,
+                                                lineWidth: 2)
+                                        }
+                                        .padding(.bottom, 6)
+                                        .padding(.trailing, 6)
+                                } else if hasNewVideos(
+                                    channelID: channel.id,
+                                    latest: latestPublished) {
+                                    Circle()
+                                        .fill(YTColor.blue)
+                                        .frame(width: 12, height: 12)
+                                        .overlay {
+                                            Circle().stroke(
+                                                YTColor.background,
+                                                lineWidth: 2)
+                                        }
+                                        .padding(.bottom, 6)
+                                        .padding(.trailing, 6)
+                                }
+                            }
+                            Text(channel.title)
+                                .font(.caption2)
+                                .foregroundColor(YTColor.primaryText)
+                                .lineLimit(1)
+                                .frame(width: 64)
+                        }
+                    }
+                    // 押下時にラベルが半透明になるとアバター画像が
+                    // 薄くなって一瞬ちらつくため、無変化スタイルにする
+                    .buttonStyle(YTNoDimButtonStyle())
+                }
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 4)
+            .padding(.vertical, 8)
+        }
+        Button {
+            path.append(.subscribedChannels)
+        } label: {
+            Text(verbatim: L("すべて"))
+                .font(.system(size: 13))
+                .foregroundColor(.blue)
+                .fixedSize()
+                .padding(.leading, 4)
+                .padding(.trailing, 4)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        }
+        // アバター選択の切り替わりで軽く振動させる
+        .sensoryFeedback(.selection, trigger: selectedChannelID)
+    }
+
+    /// 公式方式：絞り込みチップ
+    /// 当たり判定がピルの高さ（約32pt）だけだと押しにくく、
+    /// 真下の動画を押してしまうため、見た目のピルと間隔は
+    /// 保ったまま上下左右へ広げる（左右2ptずつ＋間隔4ptで
+    /// 従来の8pt、上下6ptずつで高さ約44pt）。下余白も
+    /// その分広がり、ピルから動画まで約20pt空く
+    private var filterChipsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(filters, id: \.self) { filter in
+                    Button {
+                        selectedFilter = filter
+                        bottomLoadStalled = false
+                        // ライブ押下でも確認する（5分キャッシュ内は
+                        // 再通信しない）
+                        if filter == "ライブ" {
+                            Task { await sweepAllLive() }
+                        }
+                    } label: {
+                        Text(verbatim: L(filter))
+                            .font(.subheadline.bold())
+                            .foregroundColor(selectedFilter == filter ? YTColor.background : YTColor.primaryText)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(selectedFilter == filter
+                                        ? YTColor.primaryText : YTColor.surfaceDim)
+                            .cornerRadius(8)
+                            .padding(.horizontal, 2)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+        }
+    }
+
+    private func load(forceRefresh: Bool = false) async {
+        // 取得中にアカウントが切り替わっても、旧アカウントの
+        // 登録フィードを新アカウントのキャッシュへ保存しない
+        let scope = Auth.loginScope
+        isLoading = true
+        errorMessage = nil
+        continuation = nil
+        bottomLoadStalled = false
+        // 登録チャンネル全一覧はフィードと並行に取る。
+        // 失敗してもフィード分だけで表示を続ける
+        // タイトルが取れない登録チャンネルもID照合に使うため含める
+        // （含めないと、そのチャンネルがフィードにあっても
+        // 未登録扱いでアイコン行から消えてしまう）
+        let channelsTask = Task {
+            try? await api.subscribedChannels(
+                includeTitleless: true, forceRefresh: forceRefresh)
+        }
+        var feedLoaded = false
+        do {
+            let page = try await api.subscriptions(
+                forceRefresh: forceRefresh)
+            // 取得中にアカウントが切り替わっていたら、通信は
+            // 新アカウントで送られた可能性もあるため、表示も
+            // 保存もせずに現在の状態で取り直す
+            guard Auth.loginScope == scope else {
+                channelsTask.cancel()
+                await load(forceRefresh: forceRefresh)
+                return
+            }
+            feedLoaded = true
+            withAnimation(.easeOut(duration: 0.3)) {
+                videos = page.videos
+            }
+            FeedCache.save("subscriptions", page.videos,
+                           scope: scope)
+            continuation = page.continuation
+            avatarStore.seedFromVideos(page.videos)
+            avatarStore.requestAll(feedChannels.map(\.id))
+        } catch {
+            if Auth.loginScope != scope {
+                channelsTask.cancel()
+                await load(forceRefresh: forceRefresh)
+                return
+            }
+            errorMessage = (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+        }
+        if let channels = await channelsTask.value {
+            // 登録一覧の取得中に切り替わっていた場合も、
+            // 旧アカウントの一覧を表示へ反映しない
+            guard Auth.loginScope == scope else {
+                await load(forceRefresh: forceRefresh)
+                return
+            }
+            allChannels = channels
+            allChannelsLoaded = true
+            // アバター行が名前順になる原因切り分け用。
+            // フィード側チャンネルが一覧と照合できているか
+            let listedIDs = Set(channels.map(\.id))
+            let feed = feedChannels
+            Diag.record(
+                Diag.data,
+                "subsAvatar: videos=\(videos.count)"
+                    + " channelID有=\(videos.filter { !$0.channelID.isEmpty }.count)"
+                    + " feedChannels=\(feed.count)"
+                    + " 一覧一致=\(feed.filter { listedIDs.contains($0.id) }.count)"
+                    + " 一覧=\(channels.count)")
+            avatarStore.seedFromChannels(channels)
+            // 選択中チャンネルが登録一覧に無ければ絞り込みを外す
+            // （アイコンが消えたまま絞り込みだけ残らないように）
+            if let selectedChannelID, !channels.isEmpty,
+               !channels.contains(where: { $0.id == selectedChannelID }) {
+                self.selectedChannelID = nil
+            }
+        } else {
+            Diag.record(
+                Diag.data,
+                "subsAvatar: 一覧取得失敗 videos=\(videos.count)"
+                    + " channelID有=\(videos.filter { !$0.channelID.isEmpty }.count)")
+        }
+        // 青バッジの初回初期化。フィードと登録一覧に出ている
+        // 全チャンネルを今の時刻で既読扱いにし、初回に全部へ
+        // 青い点が付かないようにする。以後に現れたチャンネルは
+        // 記録が無い＝新着ありとして扱う
+        if feedLoaded && !channelSeenInitialized && !videos.isEmpty {
+            let now = Date().timeIntervalSince1970
+            for channel in displayChannels(
+                latest: latestPublishedAtByChannel) {
+                channelLastSeenAt[channel.id] = now
+            }
+            saveChannelLastSeenAt()
+            channelSeenInitialized = true
+            UserDefaults.standard.set(
+                true, forKey: Self.channelSeenInitializedKey)
+        }
+        isLoading = false
+        // プル更新時は選択中チャンネルの動画も取り直す
+        if forceRefresh, let selectedChannelID {
+            await loadChannelVideos(selectedChannelID, force: true)
+        }
+        // プル更新時はライブ全確認のキャッシュも捨てて
+        // 確認し直す（赤丸を最新にするため絞り込みによらない）
+        if forceRefresh {
+            liveSweepAt = nil
+            await sweepAllLive()
+        }
+    }
+
+    /// タブ表示時のライブ全確認。赤丸を最初から出すため、
+    /// 登録一覧がまだ無ければ先に読み込んでから確認する。
+    /// 5分キャッシュ内は sweepAllLive 側で再通信しない
+    private func sweepLiveOnTabShown() async {
+        guard Settings.isLoggedIn else { return }
+        // 読み込み中なら終わるまで待つ（一部だけ確認して
+        // キャッシュ時刻を進めてしまうのを防ぐ）
+        while isLoading && !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        guard !Task.isCancelled else { return }
+        if videos.isEmpty || (allChannels.isEmpty && !allChannelsLoaded) {
+            await load()
+        }
+        await sweepAllLive()
+    }
+
+    /// 全登録チャンネルのライブタブを確認し、ライブ中動画を
+    /// 集める。タブ表示時と「ライブ」チップ押下時に呼ぶ。
+    /// 並列は5件までに制限し（ゲストMWEBの連打を避ける）、
+    /// 結果は5分キャッシュする。失敗したチャンネルは既存
+    /// 表示を壊さず飛ばし、1件も成功しなければ前回結果を保持する
+    private func sweepAllLive() async {
+        guard !isLiveSweeping else { return }
+        if let liveSweepAt,
+           Date().timeIntervalSince(liveSweepAt)
+               < Self.liveSweepCacheSeconds {
+            return
+        }
+        // 登録一覧が取れていれば全件、無ければアバター行の分
+        var ids = allChannels.map(\.id).filter { !$0.isEmpty }
+        if ids.isEmpty {
+            ids = displayChannels(
+                latest: latestPublishedAtByChannel).map(\.id)
+        }
+        var seenIDs = Set<String>()
+        ids = ids.filter { seenIDs.insert($0).inserted }
+        guard !ids.isEmpty else { return }
+        isLiveSweeping = true
+        defer { isLiveSweeping = false }
+        let api = self.api
+        var collected: [String: [VideoItem]] = [:]
+        var succeeded = 0
+        // 1件終わるごとに次を投入し、同時実行を5件までに保つ
+        let fetchLive: @Sendable (String) async -> (String, [VideoItem]?) = {
+            channelID in
+            guard let page = try? await api.channel(
+                id: channelID, tab: .live) else {
+                return (channelID, nil)
+            }
+            return (channelID, page.videos.filter(\.isLive))
+        }
+        await withTaskGroup(
+            of: (String, [VideoItem]?).self
+        ) { group in
+            var index = 0
+            while index < min(3, ids.count) {
+                let channelID = ids[index]
+                index += 1
+                group.addTask { await fetchLive(channelID) }
+            }
+            for await (channelID, live) in group {
+                if let live {
+                    succeeded += 1
+                    collected[channelID] = live
+                }
+                if index < ids.count {
+                    let nextID = ids[index]
+                    index += 1
+                    group.addTask { await fetchLive(nextID) }
+                }
+            }
+        }
+        // 全滅時は前回結果とキャッシュ時刻を保持し、
+        // 次のタブ表示・チップ押下で再試行できるようにする
+        guard succeeded > 0 else { return }
+        var seen = Set<String>()
+        allLiveVideos = ids
+            .flatMap { collected[$0] ?? [] }
+            .filter { seen.insert($0.id).inserted }
+        // 選択時取得の保持分にも反映する（赤丸・選択時一覧用）。
+        // 失敗したチャンネルは既存分を上書きしない
+        for (channelID, live) in collected {
+            channelLiveVideos[channelID] = live
+            if live.isEmpty {
+                LiveChannelStore.shared.markNotLive(channelID)
+            } else {
+                LiveChannelStore.shared.markLive(
+                    channelID, video: live.first)
+            }
+        }
+        liveSweepAt = Date()
+    }
+
+    /// 選択したチャンネルの動画（動画タブ＋ライブ中）を直接読み込む。
+    /// フィードに新着が無いチャンネルでも動画が出るようにする
+    private func loadChannelVideos(_ channelID: String,
+                                   force: Bool = false) async {
+        if !force && channelVideos[channelID] != nil {
+            trimChannelCache(keeping: channelID)
+            return
+        }
+        if loadingChannelIDs.contains(channelID) { return }
+        loadingChannelIDs.insert(channelID)
+        channelLoadFailed.remove(channelID)
+        let videosTask = Task {
+            try? await api.channel(id: channelID, forceRefresh: force)
+        }
+        let liveTask = Task {
+            try? await api.channel(id: channelID, tab: .live,
+                                   forceRefresh: force)
+        }
+        let page = await videosTask.value
+        let livePage = await liveTask.value
+        loadingChannelIDs.remove(channelID)
+        guard let page else {
+            channelLoadFailed.insert(channelID)
+            return
+        }
+        var seen = Set<String>()
+        channelVideos[channelID] = page.videos
+            .filter { seen.insert($0.id).inserted }
+        if let token = page.continuation {
+            channelContinuations[channelID] = token
+        } else {
+            channelContinuations.removeValue(forKey: channelID)
+        }
+        channelLiveVideos[channelID] = (livePage?.videos ?? [])
+            .filter(\.isLive)
+        if channelLiveVideos[channelID]?.isEmpty == false {
+            LiveChannelStore.shared.markLive(
+                channelID,
+                video: channelLiveVideos[channelID]?.first)
+        } else if livePage != nil {
+            LiveChannelStore.shared.markNotLive(channelID)
+        }
+        trimChannelCache(keeping: channelID)
+    }
+
+    /// チャンネル別保持は24チャンネルまで。選択中と
+    /// 今使ったチャンネルは捨てない（ライブ全確認で入った
+    /// channelLiveVideosの他チャンネル分は登録数で
+    /// 頭打ちになるため対象外）
+    private func trimChannelCache(keeping channelID: String) {
+        channelCacheOrder.removeAll { $0 == channelID }
+        channelCacheOrder.append(channelID)
+        while channelCacheOrder.count > 24 {
+            guard let evict = channelCacheOrder.first(
+                where: { $0 != selectedChannelID
+                    && $0 != channelID }) else { break }
+            channelCacheOrder.removeAll { $0 == evict }
+            channelVideos.removeValue(forKey: evict)
+            channelContinuations.removeValue(forKey: evict)
+            channelLiveVideos.removeValue(forKey: evict)
+        }
+    }
+
+    private func loadMore(fromBottom: Bool = false) async {
+        guard !isLoadingMore, !isLoading else { return }
+        // チャンネル選択中はそのチャンネルの続きを先に読み込む
+        // （「ライブ」絞り込み時はフィード側でライブを探す）
+        if let selectedChannelID, selectedFilter != "ライブ",
+           let token = channelContinuations[selectedChannelID] {
+            isLoadingMore = true
+            let filteredCountBefore = filteredVideos.count
+            if let page = try? await api.channel(
+                id: selectedChannelID, continuation: token) {
+                let known = Set((channelVideos[selectedChannelID] ?? [])
+                    .map(\.id))
+                let fresh = page.videos.filter { !known.contains($0.id) }
+                channelVideos[selectedChannelID, default: []] += fresh
+                if (channelVideos[selectedChannelID]?.count ?? 0) >= 600 {
+                    // 無制限に溜めない
+                    channelContinuations.removeValue(forKey: selectedChannelID)
+                } else if fresh.isEmpty && page.continuation == token {
+                    channelContinuations.removeValue(forKey: selectedChannelID)
+                } else if let next = page.continuation {
+                    channelContinuations[selectedChannelID] = next
+                } else {
+                    channelContinuations.removeValue(forKey: selectedChannelID)
+                }
+                bottomLoadStalled = fromBottom
+                    && filteredVideos.count == filteredCountBefore
+            } else {
+                channelContinuations.removeValue(forKey: selectedChannelID)
+                bottomLoadStalled = fromBottom && continuation != nil
+            }
+            isLoadingMore = false
+            return
+        }
+        guard let token = continuation else { return }
+        isLoadingMore = true
+        let filteredCountBefore = filteredVideos.count
+        if let page = try? await api.subscriptions(continuation: token) {
+            let known = Set(videos.map(\.id))
+            let fresh = page.videos.filter { !known.contains($0.id) }
+            videos += fresh
+            continuation = (fresh.isEmpty && page.continuation == token)
+                || videos.count >= 600
+                ? nil : page.continuation
+            // 絞り込み結果が増えなければ自動読み込みは止める
+            // （最下部の目印が見えたまま連鎖しないように）
+            bottomLoadStalled = fromBottom
+                && filteredVideos.count == filteredCountBefore
+        } else {
+            continuation = nil
+        }
+        isLoadingMore = false
+    }
+}
+
+// MARK: - 動画リスト画面（履歴・再生リスト共通）
+
+struct VideoListView: View {
+    let title: String
+    @Binding var path: [Route]
+    /// 自分の再生リストの時だけ、そのIDを渡すとスワイプ削除可
+    var removablePlaylistID: String? = nil
+    var fetch: (String?, Bool) async throws -> FeedPage
+    private let api = InnerTubeData()
+    @State private var removeAlert: String?
+
+    @Environment(\.playbackSessionRef) private var sessionRef
+    private var session: PlaybackSession {
+        // RootViewが必ず注入する。無い場合は開けないだけ
+        sessionRef ?? PlaybackSession()
+    }
+    @Environment(\.ytCustomTabBarBottomInset)
+    private var tabBarBottomInset
+    @State private var videos: [VideoItem] = []
+    @State private var continuation: String?
+    @State private var isLoading = true
+    @State private var isLoadingMore = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Group {
+            if isLoading && videos.isEmpty {
+                ProgressView().tint(YTColor.primaryText)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage, videos.isEmpty {
+                ErrorStateView(message: errorMessage) {
+                    Task { await load() }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if videos.isEmpty {
+                Text(verbatim: L("動画がありません"))
+                    .font(.footnote)
+                    .foregroundColor(YTColor.secondaryText)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                // スワイプ削除（swipeActions）はListでしか効かないため
+                // ScrollView+LazyVStackからListへ。見た目は区切り線なし・
+                // 余白を従来に寄せて変えない
+                List {
+                    ForEach(videos) { video in
+                        VideoRowView(video: video,
+                                     onTap: { session.open(video) })
+                            .onAppear {
+                                if video.id == videos.last?.id {
+                                    Task { await loadMore() }
+                                }
+                            }
+                            .listRowInsets(EdgeInsets(
+                                top: 7, leading: 12,
+                                bottom: 7, trailing: 12))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(YTColor.background)
+                            .swipeActions(edge: .trailing,
+                                          allowsFullSwipe: true) {
+                                if removablePlaylistID != nil {
+                                    Button(role: .destructive) {
+                                        remove(video)
+                                    } label: {
+                                        Label(L("削除"),
+                                              systemImage: "trash")
+                                    }
+                                    // 全体のtint（白）がdestructiveの
+                                    // 赤背景を上書きして真っ白になるため
+                                    // 赤背景・白文字を明示する
+                                    .tint(.red)
+                                }
+                            }
+                    }
+                    if isLoadingMore {
+                        ProgressView().tint(YTColor.primaryText)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(YTColor.background)
+                    }
+                    if tabBarBottomInset > 0 {
+                        Color.clear
+                            .frame(height: tabBarBottomInset)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(YTColor.background)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .refreshable { await load(forceRefresh: true) }
+            }
+        }
+        .background(YTColor.background)
+        .navigationTitle(title)
+        .ytLegacyBackButton(path: $path, forcePlain: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+        .alert(LK("削除できませんでした"),
+               isPresented: Binding(
+                   get: { removeAlert != nil },
+                   set: { if !$0 { removeAlert = nil } })) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(removeAlert ?? "")
+        }
+        .task { await load() }
+    }
+
+    /// スワイプ削除。先に一覧から消し、サーバー側で失敗したら
+    /// 元の位置へ戻して知らせる
+    private func remove(_ video: VideoItem) {
+        guard let playlistID = removablePlaylistID,
+              let index = videos.firstIndex(where: { $0.id == video.id })
+        else { return }
+        withAnimation { _ = videos.remove(at: index) }
+        Task {
+            let ok = await api.removeFromPlaylist(
+                playlistID: playlistID, video: video)
+            if !ok {
+                withAnimation {
+                    videos.insert(video,
+                                  at: min(index, videos.count))
+                }
+                removeAlert = L("再生リストから削除できませんでした。")
+            }
+        }
+    }
+
+    private func load(forceRefresh: Bool = false) async {
+        isLoading = true
+        errorMessage = nil
+        continuation = nil
+        do {
+            let page = try await fetch(nil, forceRefresh)
+            videos = page.videos
+            AvatarStore.shared.seedFromVideos(page.videos)
+            continuation = page.continuation
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func loadMore() async {
+        guard let token = continuation, !isLoadingMore, !isLoading else { return }
+        isLoadingMore = true
+        if let page = try? await fetch(token, false) {
+            let known = Set(videos.map(\.id))
+            videos += page.videos.filter { !known.contains($0.id) }
+            AvatarStore.shared.seedFromVideos(page.videos)
+            continuation = videos.count >= 1000
+                ? nil : page.continuation
+        } else {
+            continuation = nil
+        }
+        isLoadingMore = false
+    }
+}
+
+struct HistoryView: View {
+    @Environment(\.ytCustomTabBarBottomInset)
+    private var tabBarBottomInset
+    @Binding var path: [Route]
+    @Environment(\.playbackSessionRef) private var sessionRef
+    private var session: PlaybackSession {
+        // RootViewが必ず注入する。無い場合は開けないだけ
+        sessionRef ?? PlaybackSession()
+    }
+    private let api = InnerTubeData()
+    @State private var videos: [VideoItem] = []
+    @State private var continuation: String?
+    @State private var isLoading = true
+    @State private var isLoadingMore = false
+    @State private var errorMessage: String?
+    @State private var kindFilter = "すべて"
+    @State private var loadGeneration = 0
+
+    private let kinds = ["すべて", "動画", "ショート", "ライブ"]
+
+    /// 動画ID→ローカル記録。動画ごとに記録一覧を走査しないよう
+    /// 1回だけ辞書を作って引く
+    private var recordMap: [String: WatchRecord] {
+        Dictionary(LocalWatchHistory.records.map { ($0.video.id, $0) },
+                   uniquingKeysWith: { first, _ in first })
+    }
+
+    private func kind(of video: VideoItem,
+                      recordMap: [String: WatchRecord]) -> String {
+        if video.isLive { return "ライブ" }
+        if video.isShort == true { return "ショート" }
+        if let record = recordMap[video.id], record.isShort {
+            return "ショート"
+        }
+        // 長さだけでは判定しない（60秒以下の通常動画が
+        // ショートに混ざるため）
+        return "動画"
+    }
+
+    private func filteredVideos(
+        recordMap: [String: WatchRecord]) -> [VideoItem] {
+        kindFilter == "すべて" ? videos
+            : videos.filter { kind(of: $0, recordMap: recordMap) == kindFilter }
+    }
+
+    /// 公式方式の日付グループ。視聴日時はローカル記録から引く
+    /// （サーバー履歴は日時を返さないため、記録が無い分は「それ以前」）。
+    private var groups: [(title: String, videos: [VideoItem])] {
+        let calendar = Calendar.current
+        let now = Date()
+        // 境界日は動画ごとに計算し直さず1回だけ求める
+        let weekAgo = calendar.date(byAdding: .day, value: -7, to: now)
+        let monthAgo = calendar.date(byAdding: .month, value: -1, to: now)
+        func bucket(_ date: Date?) -> String {
+            guard let date else { return "それ以前" }
+            if calendar.isDateInToday(date) { return "今日" }
+            if calendar.isDateInYesterday(date) { return "昨日" }
+            if let weekAgo, date >= weekAgo { return "今週" }
+            if let monthAgo, date >= monthAgo { return "今月" }
+            return "それ以前"
+        }
+        let order = ["今日", "昨日", "今週", "今月", "それ以前"]
+        let map = recordMap
+        var grouped: [String: [VideoItem]] = [:]
+        for video in filteredVideos(recordMap: map) {
+            grouped[bucket(map[video.id]?.watchedAt),
+                    default: []].append(video)
+        }
+        return order.compactMap { title in
+            grouped[title].map { (title, $0) }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if isLoading && videos.isEmpty {
+                ProgressView().tint(YTColor.primaryText)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage, videos.isEmpty {
+                ErrorStateView(message: errorMessage) {
+                    Task { await load() }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                // グループ化（記録辞書の構築含む）は
+                // body評価ごとに1回だけ行う
+                let currentGroups = groups
+                VStack(spacing: 0) {
+                    kindChips
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 14,
+                                   pinnedViews: [.sectionHeaders]) {
+                            ForEach(currentGroups, id: \.title) { group in
+                                Section {
+                                    ForEach(group.videos) { video in
+                                        VideoRowView(
+                                            video: video,
+                                            onTap: { session.open(video) })
+                                            .onAppear {
+                                                if video.id == videos.last?.id {
+                                                    Task { await loadMore() }
+                                                }
+                                            }
+                                    }
+                                } header: {
+                                    Text(verbatim: L(group.title))
+                                        .font(.headline)
+                                        .foregroundColor(YTColor.primaryText)
+                                        .frame(maxWidth: .infinity,
+                                               alignment: .leading)
+                                        .padding(.vertical, 6)
+                                        .background(YTColor.background)
+                                }
+                            }
+                            if currentGroups.isEmpty {
+                                Text(verbatim: L("該当する履歴がありません"))
+                                    .font(.footnote)
+                                    .foregroundColor(YTColor.secondaryText)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 32)
+                            }
+                            if isLoadingMore {
+                                ProgressView()
+                                    .tint(YTColor.primaryText)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 10)
+                        .padding(.bottom, 10 + tabBarBottomInset)
+                    }
+                    .refreshable { await load(forceRefresh: true) }
+                }
+            }
+        }
+        .background(YTColor.background)
+        .navigationTitle(LK("履歴"))
+        .ytLegacyBackButton(path: $path, forcePlain: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+        .task {
+            await load()
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button(L("表示中の履歴をすべて非表示"), role: .destructive) {
+                        Settings.hideHistoryItems(videos.map(\.id))
+                        videos = []
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .foregroundColor(YTColor.primaryText)
+                        .accessibilityLabel(L("その他"))
+                }
+            }
+            .ytToolbarGlass(false)
+        }
+    }
+
+    /// 公式方式の種類フィルタチップ
+    private var kindChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(kinds, id: \.self) { kind in
+                    Button {
+                        kindFilter = kind
+                    } label: {
+                        Text(verbatim: L(kind))
+                            .font(.subheadline.bold())
+                            .foregroundColor(kindFilter == kind
+                                             ? YTColor.background
+                                             : YTColor.primaryText)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(kindFilter == kind
+                                        ? YTColor.primaryText
+                                        : YTColor.surfaceDim)
+                            .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func merged(serverVideos: [VideoItem]) -> [VideoItem] {
+        // ローカル記録分を先頭に統合（サーバー履歴に無い分も日付付きで出す）
+        let hidden = Set(Settings.hiddenHistoryIDs)
+        var seen = Set<String>()
+        var result: [VideoItem] = []
+        for record in LocalWatchHistory.records
+        where !hidden.contains(record.video.id) {
+            if seen.insert(record.video.id).inserted {
+                result.append(record.video)
+            }
+        }
+        for video in serverVideos where !hidden.contains(video.id) {
+            if seen.insert(video.id).inserted {
+                result.append(video)
+            }
+        }
+        return result
+    }
+
+    private func load(forceRefresh: Bool = false) async {
+        isLoading = true
+        errorMessage = nil
+        continuation = nil
+        // ローカル分は即表示、サーバー履歴で裏更新。
+        // ただし更新時（既に表示中）にローカル分だけへ戻すと
+        // サーバー分が一瞬消えて一覧が急に変わるため、
+        // 初回表示の時だけ即表示し、更新時は新着が来るまで
+        // 現在の一覧をそのまま残す
+        if videos.isEmpty {
+            videos = merged(serverVideos: [])
+        }
+        loadGeneration += 1
+        let generation = loadGeneration
+        do {
+            let page = try await api.history(forceRefresh: forceRefresh)
+            guard generation == loadGeneration else { return }
+            videos = merged(serverVideos: page.videos)
+            continuation = page.continuation
+        } catch {
+            guard generation == loadGeneration else { return }
+            if videos.isEmpty {
+                errorMessage = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+            }
+        }
+        isLoading = false
+    }
+
+    private func loadMore() async {
+        guard let token = continuation, !isLoadingMore, !isLoading else { return }
+        isLoadingMore = true
+        if let page = try? await api.history(continuation: token) {
+            let known = Set(videos.map(\.id))
+            let hidden = Set(Settings.hiddenHistoryIDs)
+            videos += page.videos.filter {
+                !known.contains($0.id) && !hidden.contains($0.id)
+            }
+            continuation = videos.count >= 1000
+                ? nil : page.continuation
+        } else {
+            continuation = nil
+        }
+        isLoadingMore = false
+    }
+}
+
+/// ダウンロード一覧（オフライン）
+struct DownloadsView: View {
+    @Binding var path: [Route]
+    @Environment(\.playbackSessionRef) private var sessionRef
+    private var session: PlaybackSession {
+        // RootViewが必ず注入する。無い場合は開けないだけ
+        sessionRef ?? PlaybackSession()
+    }
+    @Environment(\.ytCustomTabBarBottomInset)
+    private var tabBarBottomInset
+    @ObservedObject private var downloads = DownloadManager.shared
+
+    var body: some View {
+        Group {
+            if downloads.items.isEmpty {
+                VStack(spacing: 14) {
+                    Image(systemName: "arrow.down.to.line")
+                        .font(.largeTitle)
+                        .foregroundColor(.gray)
+                    Text(verbatim: L("ダウンロードした動画はありません"))
+                        .font(.footnote)
+                        .foregroundColor(YTColor.secondaryText)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(downloads.items) { item in
+                        HStack(spacing: 12) {
+                            CachedImage(url: item.thumbnailURL, maxPixelSize: 360)
+                                .frame(width: 120, height: 68)
+                                .clipped()
+                                .cornerRadius(8)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.title)
+                                    .font(.subheadline)
+                                    .foregroundColor(YTColor.primaryText)
+                                    .lineLimit(2)
+                                Text(item.channelTitle)
+                                    .font(.caption)
+                                    .foregroundColor(YTColor.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            let video = VideoItem(
+                                id: item.id, title: item.title,
+                                channelID: "", channelTitle: item.channelTitle,
+                                thumbnailURL: item.thumbnailURL)
+                            session.openLocal(video: video,
+                                              fileURL: downloads.fileURL(for: item))
+                        }
+                        .swipeActions {
+                            Button(L("削除"), role: .destructive) {
+                                downloads.delete(item)
+                            }
+                            .tint(.red)
+                        }
+                    }
+                    if tabBarBottomInset > 0 {
+                        Color.clear
+                            .frame(height: tabBarBottomInset)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(YTColor.background)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        }
+        .background(YTColor.background)
+        .navigationTitle(LK("オフライン"))
+        .ytLegacyBackButton(path: $path, forcePlain: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+    }
+}
+
+/// 登録チャンネル全一覧（公式の「すべて表示」）
+struct SubscribedChannelsView: View {
+    @Binding var path: [Route]
+    @Environment(\.ytCustomTabBarBottomInset)
+    private var tabBarBottomInset
+    @State private var channels: [ChannelItem] = []
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+    private let api = InnerTubeData()
+
+    var body: some View {
+        Group {
+            if isLoading && channels.isEmpty {
+                ProgressView().tint(YTColor.primaryText)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage, channels.isEmpty {
+                ErrorStateView(message: errorMessage) {
+                    Task { await load() }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if channels.isEmpty {
+                Text(verbatim: L("登録チャンネルを取得できませんでした"))
+                    .font(.footnote)
+                    .foregroundColor(YTColor.secondaryText)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(channels) { channel in
+                            HStack(spacing: 14) {
+                                AvatarView(url: channel.avatarURL, size: 48,
+                                           initial: channel.title)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(channel.title)
+                                        .font(.subheadline.bold())
+                                        .foregroundColor(YTColor.primaryText)
+                                        .lineLimit(1)
+                                    if let subs = Format.normalizeCountText(channel.subscriberText) {
+                                        Text(subs)
+                                            .font(.caption)
+                                            .foregroundColor(YTColor.secondaryText)
+                                    }
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                             .onTapGesture {
+                                if ITParse.isValidChannelID(channel.id) {
+                                    path.append(.channel(channel.id))
+                                }
+                            }
+                        }
+                    }
+                    .padding(.bottom, tabBarBottomInset)
+                }
+                .refreshable { await load(forceRefresh: true) }
+            }
+        }
+        .background(YTColor.background)
+        .navigationTitle(LK("登録チャンネル"))
+        .ytLegacyBackButton(path: $path, forcePlain: true)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+        .task { await load() }
+    }
+
+    private func load(forceRefresh: Bool = false) async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            channels = try await api.subscribedChannels(
+                forceRefresh: forceRefresh)
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+        }
+        isLoading = false
+    }
+}
+
+struct PlaylistView: View {
+    let playlistID: String
+    let title: String
+    var removable: Bool = false
+    @Binding var path: [Route]
+    private let api = InnerTubeData()
+
+    var body: some View {
+        VideoListView(title: title, path: $path,
+                      removablePlaylistID: removable ? playlistID : nil) {
+            continuation, forceRefresh in
+            try await api.playlist(id: playlistID,
+                                   continuation: continuation,
+                                   forceRefresh: forceRefresh)
+        }
+    }
+}
+
+// MARK: - マイページ（公式レイアウト寄せ）
+
+struct MyPageView: View {
+    var scrollTopSignal: Int = 0
+    /// 自前従来型タブバーの高さ。safeAreaInsetはTabView内へ
+    /// 伝わらないため、RootViewから渡す（ショートと同じ方式）。
+    /// これが無いと最下部（設定行・バージョン表示）がタブバーの
+    /// 後ろに隠れて、スクロールしても出し切れない
+    var bottomInset: CGFloat = 0
+    @Environment(\.playbackSessionRef) private var sessionRef
+    private var session: PlaybackSession {
+        // RootViewが必ず注入する。無い場合は開けないだけ
+        sessionRef ?? PlaybackSession()
+    }
+    @State private var path: [Route] = []
+    @State private var account: AccountInfo?
+    @State private var historyPreview: [VideoItem] = []
+    @State private var historyLoading = true
+    @State private var myPlaylists: [PlaylistItem] = []
+    @State private var playlistsLoading = true
+    @State private var showSettings = false
+    @State private var alertMessage: String?
+    /// アカウントアイコン由来の代表色（公式のマイページ上部
+    /// グラデーション用）。アイコン未取得・未ログイン時はnil
+    @State private var headerTint: Color?
+    @State private var loadGeneration = 0
+    @Environment(\.colorScheme) private var colorScheme
+    // マイページグラデーション実験設定（設定→その他→実験）
+    @AppStorage(Settings.myPageGradientDarkCenterKey)
+    private var gradientDarkCenter =
+        YTExperimentDefaults.myPageGradientDarkCenter
+    @AppStorage(Settings.myPageGradientDarkMiddleKey)
+    private var gradientDarkMiddle =
+        YTExperimentDefaults.myPageGradientDarkMiddle
+    @AppStorage(Settings.myPageGradientDarkOuterKey)
+    private var gradientDarkOuter = YTExperimentDefaults.myPageGradientDarkOuter
+    @AppStorage(Settings.myPageGradientLightCenterKey)
+    private var gradientLightCenter =
+        YTExperimentDefaults.myPageGradientLightCenter
+    @AppStorage(Settings.myPageGradientLightMiddleKey)
+    private var gradientLightMiddle =
+        YTExperimentDefaults.myPageGradientLightMiddle
+    @AppStorage(Settings.myPageGradientLightOuterKey)
+    private var gradientLightOuter =
+        YTExperimentDefaults.myPageGradientLightOuter
+    @AppStorage(Settings.myPageGradientMiddleLocationKey)
+    private var gradientMiddleLocation =
+        YTExperimentDefaults.myPageGradientMiddleLocation
+    @AppStorage(Settings.myPageGradientOuterLocationKey)
+    private var gradientOuterLocation =
+        YTExperimentDefaults.myPageGradientOuterLocation
+    @AppStorage(Settings.myPageGradientRadiusKey)
+    private var gradientRadius = YTExperimentDefaults.myPageGradientRadius
+    @AppStorage(Settings.myPageGradientHeightKey)
+    private var gradientHeight = YTExperimentDefaults.myPageGradientHeight
+    @AppStorage(Settings.myPageGradientTopOverflowKey)
+    private var gradientTopOverflow =
+        YTExperimentDefaults.myPageGradientTopOverflow
+    @AppStorage(Settings.myPageGradientCenterXKey)
+    private var gradientCenterX = YTExperimentDefaults.myPageGradientCenterX
+    @AppStorage(Settings.myPageGradientCenterYKey)
+    private var gradientCenterY = YTExperimentDefaults.myPageGradientCenterY
+    @AppStorage(Settings.myPageGradientSaturationKey)
+    private var gradientSaturation =
+        YTExperimentDefaults.myPageGradientSaturation
+
+    private let api = InnerTubeData()
+
+    /// 実験設定の値を表示範囲内へ収める（保存値が範囲外でも
+    /// グラデーションのstop順序や寸法を壊さない）
+    private func gradientClamped(_ value: Double,
+                                 _ range: ClosedRange<Double>) -> Double {
+        min(max(value, range.lowerBound), range.upperBound)
+    }
+
+    private var gradientCenterOpacity: Double {
+        gradientClamped(colorScheme == .dark
+                        ? gradientDarkCenter : gradientLightCenter,
+                        0...1)
+    }
+
+    private var gradientMiddleOpacity: Double {
+        gradientClamped(colorScheme == .dark
+                        ? gradientDarkMiddle : gradientLightMiddle,
+                        0...1)
+    }
+
+    private var gradientOuterOpacity: Double {
+        gradientClamped(colorScheme == .dark
+                        ? gradientDarkOuter : gradientLightOuter,
+                        0...1)
+    }
+
+    private var gradientMiddleStop: CGFloat {
+        CGFloat(gradientClamped(gradientMiddleLocation, 0...1))
+    }
+
+    private var gradientOuterStop: CGFloat {
+        max(gradientMiddleStop,
+            CGFloat(gradientClamped(gradientOuterLocation, 0...1)))
+    }
+
+    private var gradientRadiusValue: CGFloat {
+        CGFloat(gradientClamped(gradientRadius, 50...1000))
+    }
+
+    private var gradientHeightValue: CGFloat {
+        CGFloat(gradientClamped(gradientHeight, 100...1200))
+    }
+
+    private var gradientTopOverflowValue: CGFloat {
+        CGFloat(gradientClamped(gradientTopOverflow, 0...400))
+    }
+
+    private var gradientCenterXValue: CGFloat {
+        CGFloat(gradientClamped(gradientCenterX, 0...200))
+    }
+
+    private var gradientCenterYValue: CGFloat {
+        CGFloat(gradientClamped(gradientCenterY, -100...300))
+    }
+
+    private var gradientSaturationValue: Double {
+        gradientClamped(gradientSaturation, 0...2)
+    }
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: 1).id("mypage-top")
+                    accountHeader
+                    if Settings.isLoggedIn {
+                        historySection
+                        librarySection
+                    } else {
+                        loginPrompt
+                    }
+                    settingsSection
+                }
+                .padding(.bottom, 24 + bottomInset)
+                // 公式同様、アカウントアイコン周りに色が集まり
+                // 放射状に溶けるグラデーション。スクロールと一緒に
+                // 流れるようコンテンツ側の背景に敷き、ステータス
+                // バー下まで届くよう上へはみ出させる。濃さ・減衰
+                // 位置・半径・高さ・上はみ出し・中心位置は
+                // 設定→その他→実験で変えられる（初期値は中心が
+                // アイコン中心、半径400ptで消え切る）
+                .background(alignment: .top) {
+                    if let headerTint {
+                        GeometryReader { geo in
+                            RadialGradient(
+                                stops: [
+                                    .init(color: headerTint.opacity(
+                                        gradientCenterOpacity),
+                                          location: 0),
+                                    .init(color: headerTint.opacity(
+                                        gradientMiddleOpacity),
+                                          location: gradientMiddleStop),
+                                    .init(color: headerTint.opacity(
+                                        gradientOuterOpacity),
+                                          location: gradientOuterStop),
+                                    .init(color: headerTint.opacity(0),
+                                          location: 1),
+                                ],
+                                center: UnitPoint(
+                                    x: geo.size.width > 0
+                                        ? gradientCenterXValue
+                                            / geo.size.width : 0.12,
+                                    y: (gradientCenterYValue
+                                        + gradientTopOverflowValue)
+                                        / gradientHeightValue),
+                                startRadius: 0,
+                                endRadius: gradientRadiusValue)
+                            .frame(width: geo.size.width,
+                                   height: gradientHeightValue)
+                            .offset(y: -gradientTopOverflowValue)
+                            .saturation(gradientSaturationValue)
+                        }
+                        .allowsHitTesting(false)
+                    }
+                }
+            }
+            .onChange(of: scrollTopSignal) { _, _ in
+                // 別ページ（履歴等）を開いた状態でマイページタブを
+                // 押したら、公式同様まずマイページへ戻る。
+                // 以前は裏のルート画面だけスクロールしていて
+                // 戻らなかった
+                if !path.isEmpty {
+                    path = []
+                } else {
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        proxy.scrollTo("mypage-top", anchor: .top)
+                    }
+                    // スクロールの慣性が残っていると1回目の
+                    // scrollToが打ち消されることがあるため、
+                    // 少し置いてもう一度寄せる（既に最上部なら
+                    // 見た目は変わらない）
+                    Task {
+                        try? await Task.sleep(
+                            nanoseconds: 300_000_000)
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo("mypage-top",
+                                           anchor: .top)
+                        }
+                    }
+                }
+            }
+            // プル更新。アカウント（名前・アイコン）・履歴
+            // プレビュー・自分の再生リスト一覧を取り直す。
+            // 後で見る等の固定行は開いた先で取得するので対象外
+            .refreshable { await loadAccount(forceRefresh: true) }
+            }
+            .background(YTColor.background)
+            .navigationBarHidden(true)
+            .navigationDestination(for: Route.self) { route in
+                RouteDestination(route: route, path: $path)
+            }
+            .task { await loadAccount() }
+            .task(id: headerAvatarURL) { await updateHeaderTint() }
+            .sheet(isPresented: $showSettings) {
+                SettingsSheetView {
+                    Task { await loadAccount() }
+                }
+                .ytSheetBackground()
+            }
+            .alert("YTLite", isPresented: Binding(
+                get: { alertMessage != nil },
+                set: { if !$0 { alertMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) { alertMessage = nil }
+            } message: {
+                Text(alertMessage ?? "")
+            }
+        }
+    }
+
+    /// グラデーション色の元になるアイコン。アカウント取得前は
+    /// 保持済みURL（タブバー用）で先に色を出す
+    private var headerAvatarURL: URL? {
+        if let url = account?.avatarURL { return url }
+        guard Settings.isLoggedIn,
+              !Settings.accountAvatarURL.isEmpty else { return nil }
+        return URL(string: Settings.accountAvatarURL)
+    }
+
+    private func updateHeaderTint() async {
+        guard let url = headerAvatarURL else {
+            headerTint = nil
+            return
+        }
+        guard let image = await ImageCache.shared.image(
+            for: url, maxPixelSize: 128) else { return }
+        // 無彩色アイコンでは前の色を残さず消す
+        let tint = image.ytRepresentativeColor
+        // 取得中にアイコンが変わっていたら古い色を当てない
+        guard headerAvatarURL == url else { return }
+        withAnimation(.easeInOut(duration: 0.4)) {
+            headerTint = tint
+        }
+    }
+
+    private var accountHeader: some View {
+        HStack(spacing: 14) {
+            AvatarView(url: account?.avatarURL, size: 64, initial: account?.name)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(account?.name
+                     ?? (OAuth.isLoggedIn ? L("ログイン中（Googleアカウント）")
+                         : L("ゲスト")))
+                    .font(.title3.bold())
+                    .foregroundColor(YTColor.primaryText)
+                    .lineLimit(1)
+                if let handle = account?.handle {
+                    Text(handle)
+                        .font(.caption)
+                        .foregroundColor(YTColor.secondaryText)
+                }
+                Text(Settings.isLoggedIn
+                     ? L("チャンネルを表示")
+                     : L("ログインすると登録チャンネル・履歴が使えます"))
+                    .font(.caption)
+                    .foregroundColor(YTColor.secondaryText)
+            }
+            Spacer()
+            Button {
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.title3)
+                    .foregroundColor(YTColor.primaryText)
+            }
+            .accessibilityLabel(L("設定"))
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 8)
+    }
+
+    private var loginPrompt: some View {
+        VStack(spacing: 12) {
+            Text(verbatim: L("ログインすると、登録チャンネル・履歴が使えます。"))
+                .font(.footnote)
+                .foregroundColor(YTColor.secondaryText)
+                .multilineTextAlignment(.center)
+            Button(L("ログインする")) { showSettings = true }
+                .font(.subheadline.bold())
+                .foregroundColor(YTColor.background)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 10)
+                .background(YTColor.primaryText)
+                .cornerRadius(20)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+    }
+
+    private var historySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // 公式同様「履歴 ›」見出し自体がタップで履歴一覧へ
+            Button { path.append(.history) } label: {
+                HStack(spacing: 4) {
+                    Text(verbatim: L("履歴"))
+                        .font(.headline)
+                        .foregroundColor(YTColor.primaryText)
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.bold())
+                        .foregroundColor(YTColor.secondaryText)
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+
+            if historyPreview.isEmpty, historyLoading {
+                // 履歴プレビュー（横スクロールのカード）と同じ寸法の
+                // スケルトン。取得完了時のレイアウト跳ねを小さくする
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(0..<3, id: \.self) { _ in
+                            VStack(alignment: .leading, spacing: 4) {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(YTColor.placeholder)
+                                    .frame(width: 160, height: 90)
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(YTColor.placeholder)
+                                    .frame(width: 160, height: 14)
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(YTColor.placeholder)
+                                    .frame(width: 120, height: 14)
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(YTColor.placeholder)
+                                    .frame(width: 90, height: 11)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            } else if historyPreview.isEmpty {
+                Text(verbatim: L("履歴がありません"))
+                    .font(.footnote)
+                    .foregroundColor(YTColor.secondaryText)
+                    .padding(.horizontal, 16)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(historyPreview) { video in
+                            VStack(alignment: .leading, spacing: 4) {
+                                ZStack(alignment: .bottomTrailing) {
+                                    // AsyncImageは共有セッションでCookie自動処理を
+                                    // するため使わず、自前キャッシュ経由にする
+                                    ZStack {
+                                        Rectangle().fill(YTColor.placeholder)
+                                        CachedImage(url: video.thumbnailURL, maxPixelSize: 480)
+                                    }
+                                    .frame(width: 160, height: 90)
+                                    .clipped()
+                                    .cornerRadius(8)
+                                    .overlay(alignment: .bottom) {
+                                        if let percent = video.watchedPercent,
+                                           percent > 0 {
+                                            WatchedProgressBar(percent: percent)
+                                        }
+                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    if let duration = video.durationText
+                                        ?? Format.duration(video.durationSeconds) {
+                                        Text(duration)
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundColor(YTColor.primaryText)
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 1)
+                                            .background(Color.black.opacity(0.8))
+                                            .cornerRadius(4)
+                                            .padding(4)
+                                    }
+                                }
+                                Text(video.title)
+                                    .font(.caption)
+                                    .foregroundColor(YTColor.primaryText)
+                                    .lineLimit(2)
+                                    .frame(width: 160, alignment: .leading)
+                                Text(video.channelTitle)
+                                    .font(.caption2)
+                                    .foregroundColor(YTColor.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture { session.open(video) }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
+        .padding(.vertical, 12)
+    }
+
+    private var librarySection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: L("再生リスト"))
+                .font(.headline)
+                .foregroundColor(YTColor.primaryText)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 4)
+
+            libraryRow(icon: "clock", label: L("後で見る")) {
+                path.append(.playlist(id: "WL", title: L("後で見る"), removable: true))
+            }
+            libraryRow(icon: "hand.thumbsup", label: L("高く評価した動画")) {
+                path.append(.playlist(id: "LL", title: L("高く評価した動画"), removable: true))
+            }
+            // 自分で作った再生リスト。以前はここが固定行だけで
+            // myPlaylists() を呼んでおらず、「後で見る」等しか
+            // 出ていなかった
+            if myPlaylists.isEmpty, playlistsLoading {
+                ForEach(0..<2, id: \.self) { _ in
+                    playlistSkeletonRow
+                }
+            } else {
+                ForEach(myPlaylists) { playlist in
+                    playlistLibraryRow(playlist)
+                }
+            }
+            libraryRow(icon: "arrow.down.to.line", label: L("オフライン")) {
+                path.append(.downloads)
+            }
+            libraryRow(icon: "rectangle.stack", label: L("登録チャンネル")) {
+                path.append(.subscribedChannels)
+            }
+        }
+    }
+
+    private func libraryRow(icon: String, label: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 18) {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .foregroundColor(YTColor.primaryText)
+                    .frame(width: 28)
+                Text(label)
+                    .font(.subheadline)
+                    .foregroundColor(YTColor.primaryText)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundColor(YTColor.secondaryText)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 自分の再生リスト行（サムネイル＋名前＋本数）
+    private func playlistLibraryRow(_ playlist: PlaylistItem) -> some View {
+        Button {
+            path.append(.playlist(id: playlist.id, title: playlist.title,
+                                removable: true))
+        } label: {
+            HStack(spacing: 14) {
+                ZStack(alignment: .bottomTrailing) {
+                    // AsyncImageは共有セッションでCookie自動処理を
+                    // するため使わず、自前キャッシュ経由にする
+                    ZStack {
+                        Rectangle().fill(YTColor.placeholder)
+                        // 86pt枠×3倍で足りる（480pxデコードは過大。
+                        // 256はMusicアートワーク寸法として黒帯
+                        // 切り抜き対象になるため258にする）
+                        CachedImage(url: playlist.thumbnailURL, maxPixelSize: 258)
+                    }
+                    .frame(width: 86, height: 48)
+                    .clipped()
+                    .cornerRadius(6)
+                    Image(systemName: "list.bullet.rectangle.fill")
+                        .foregroundColor(YTColor.primaryText)
+                        .font(.caption2)
+                        .padding(3)
+                        .background(Color.black.opacity(0.7))
+                        .cornerRadius(3)
+                        .padding(3)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(playlist.title)
+                        .font(.subheadline)
+                        .foregroundColor(YTColor.primaryText)
+                        .lineLimit(2)
+                    if let count = playlist.videoCountText {
+                        Text(count)
+                            .font(.caption2)
+                            .foregroundColor(YTColor.secondaryText)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundColor(YTColor.secondaryText)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 再生リスト行と同じ寸法のスケルトン（取得完了時の跳ね防止）
+    private var playlistSkeletonRow: some View {
+        HStack(spacing: 14) {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(YTColor.placeholder)
+                .frame(width: 86, height: 48)
+            VStack(alignment: .leading, spacing: 6) {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(YTColor.placeholder)
+                    .frame(width: 160, height: 14)
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(YTColor.placeholder)
+                    .frame(width: 80, height: 11)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var settingsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Divider().background(YTColor.divider)
+                .padding(.vertical, 8)
+            libraryRow(icon: "gearshape", label: L("設定")) {
+                showSettings = true
+            }
+            Text(verbatim: Lf("YTLite %@ — データ取得・再生ともInnerTube（非公式）の軽量クライアント。個人利用向け。", "\(appVersion)"))
+                .font(.caption2)
+                .foregroundColor(YTColor.secondaryText)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+        }
+    }
+
+    private func loadAccount(forceRefresh: Bool = false) async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        if Settings.isLoggedIn {
+            if historyPreview.isEmpty { historyLoading = true }
+            if myPlaylists.isEmpty { playlistsLoading = true }
+        }
+        // アカウント・自分の再生リストは並行取得（直列だと
+        // マイページ表示がその分遅れる）。プル更新時は
+        // 応答キャッシュを読まず取り直す
+        async let accountTask = api.account(forceRefresh: forceRefresh)
+        async let playlistsTask = api.myPlaylists(forceRefresh: forceRefresh)
+        // 取得失敗時は既存表示を消さない（プル更新で一瞬
+        // ゲスト表示・空一覧に戻らないように）。未ログイン時は
+        // account()がnil・myPlaylists()が空を返すのでそのまま反映
+        if let fetched = await accountTask,
+           generation == loadGeneration {
+            account = fetched
+        } else if !Settings.isLoggedIn {
+            account = nil
+        }
+        if Settings.isLoggedIn {
+            if let page = try? await api.history(forceRefresh: forceRefresh),
+               generation == loadGeneration {
+                historyPreview = Array(page.videos.prefix(10))
+            }
+        } else {
+            historyPreview = []
+        }
+        historyLoading = false
+        if let fetched = await playlistsTask,
+           generation == loadGeneration {
+            myPlaylists = fetched
+        }
+        playlistsLoading = false
+    }
+}
+
+extension UIImage {
+    /// マイページ上部グラデーション用の代表色。16×16へ縮小して
+    /// 彩度の高い画素を重く平均する（単色アイコンはその色、
+    /// 写真アイコンは目立つ色に寄る）。ほぼ無彩色ならnilで
+    /// グラデーション自体を出さない
+    var ytRepresentativeColor: Color? {
+        let side = 16
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let context = CGContext(
+            data: &pixels, width: side, height: side,
+            bitsPerComponent: 8, bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let cgImage else { return nil }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0,
+                                         width: side, height: side))
+        var r = 0.0, g = 0.0, b = 0.0, total = 0.0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let alpha = Double(pixels[i + 3]) / 255
+            guard alpha > 0.5 else { continue }
+            let pr = Double(pixels[i]) / 255 / alpha
+            let pg = Double(pixels[i + 1]) / 255 / alpha
+            let pb = Double(pixels[i + 2]) / 255 / alpha
+            let saturation = max(pr, pg, pb) - min(pr, pg, pb)
+            let weight = 0.05 + saturation * saturation
+            r += pr * weight
+            g += pg * weight
+            b += pb * weight
+            total += weight
+        }
+        guard total > 0 else { return nil }
+        r /= total; g /= total; b /= total
+        guard max(r, g, b) - min(r, g, b) > 0.08 else { return nil }
+        return Color(red: r, green: g, blue: b)
+    }
+}
+
+/// 実験設定の1行。スライダーと数値入力のどちらでも
+/// 変えられ、数値は範囲内へ収めて保存する
+private struct OfficialTabBarValueRow: View {
+    var title: String
+    @Binding var value: Double
+    var defaultValue: Double
+    var range: ClosedRange<Double>
+    var step: Double
+    @State private var text = ""
+    @State private var draft: Double?
+    @FocusState private var focused: Bool
+
+    /// スライド中は下書きだけ動かし、止めた時に保存・反映する
+    /// （連続したUserDefaults書き込みと再描画を避ける）
+    private var clampedValue: Binding<Double> {
+        Binding(
+            get: {
+                min(max(draft ?? value, range.lowerBound),
+                    range.upperBound)
+            },
+            set: { draft = $0 })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: title)
+                    Text(verbatim: String(
+                        format: L("初期値 %@"),
+                        formatted(defaultValue)))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                TextField("0.00", text: $text)
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 76)
+                    .focused($focused)
+                    .accessibilityLabel(title)
+                    .onSubmit { commit() }
+            }
+            Slider(value: clampedValue, in: range, step: step) {
+                editing in
+                if !editing, let draft {
+                    value = draft
+                    self.draft = nil
+                }
+            }
+        }
+        .onAppear { text = formatted(value) }
+        .onChange(of: value) { _, newValue in
+            text = formatted(newValue)
+        }
+        .onChange(of: focused) { _, isFocused in
+            if !isFocused { commit() }
+        }
+    }
+
+    private func formatted(_ number: Double) -> String {
+        String(format: "%.2f", number)
+    }
+
+    private func commit() {
+        let normalized = text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        if let number = Double(normalized) {
+            value = min(max(number, range.lowerBound),
+                        range.upperBound)
+        }
+        text = formatted(value)
+    }
+}
+
+// MARK: - 設定シート（カテゴリ分け、公式設定画面寄せのコンパクトな行）
+
+struct SettingsSheetView: View {
+    var onChange: () -> Void
+
+    private var appVersion: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(build))"
+    }
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var offlineMode = Settings.offlineModeEnabled
+    @State private var oauthLoggedIn = OAuth.isLoggedIn
+    @State private var accountInfo: AccountInfo?
+    @State private var deviceCode: OAuth.DeviceCode?
+    @State private var loginError: String?
+    @State private var loginTask: Task<Void, Never>?
+
+    // 再生
+    @State private var defaultQuality = Settings.defaultQualityHeight
+    @State private var startupQualityCap = Settings.startupQualityCap
+    @State private var musicAudioQuality = Settings.musicAudioQualityKbps
+    @State private var defaultRate = Settings.defaultRate
+    @State private var autoplayNext = Settings.autoplayNext
+    @State private var backgroundPlayback = Settings.backgroundPlayback
+    @State private var autoPiP = Settings.autoPiP
+    @State private var mixWithOthers = Settings.mixWithOthers
+    @State private var captionsDefault = Settings.captionsDefault
+    @State private var danmakuDefault = Settings.danmakuEnabled
+    @State private var danmakuFontSize = Settings.danmakuFontSize
+    @State private var danmakuDuration = Settings.danmakuDuration
+    @State private var danmakuOpacity = Settings.danmakuOpacity
+    /// 弾幕スライダーをドラッグ中か。読み上げ等の
+    /// 調整操作はonEditingChangedを通らないため、
+    /// ドラッグ中でない値変化はその場で保存する
+    @State private var danmakuSliderEditing = false
+    @State private var danmakuFPS = Settings.danmakuFPS
+    @State private var danmakuLaneCount = Settings.danmakuLaneCount
+    // ライブチャットメニューと同じ保存キー
+    @AppStorage(Settings.imagelessEmojiKey)
+    private var imagelessEmojiOn = true
+    // 表示
+    @AppStorage(Settings.themeModeKey) private var themeMode = "dark"
+    @AppStorage(Settings.liquidGlassKey) private var liquidGlass = true
+    @AppStorage(Settings.skipAnimationKey) private var skipAnimation = true
+    @AppStorage(Settings.skipDurationKey) private var skipDuration = 0.45
+    @AppStorage(Settings.tapDelayKey) private var tapDelay = false
+    @AppStorage(Settings.miniTransitionAnimationKey)
+    private var miniTransitionAnimation = true
+    @AppStorage(Settings.skipDelayKey) private var skipDelay = 0.65
+    @AppStorage(Settings.skipEdgeFadeKey) private var skipEdgeFade = 8.0
+    @AppStorage(Settings.skipSpacingKey) private var skipSpacing = 9.0
+    @AppStorage(Settings.skipMoveDelayKey) private var skipMoveDelay = 0.0
+    @AppStorage(Settings.skipMoveSpeedKey) private var skipMoveSpeed = 1.0
+    @AppStorage(Settings.skipInnerFadeDurationKey) private var skipInnerFadeDuration = 0.35
+    @AppStorage(Settings.skipEdgeFadeStartKey) private var skipEdgeFadeStart = 0.0
+    @AppStorage(Settings.skipEdgeFadeDurationKey) private var skipEdgeFadeDuration = 0.08
+    @AppStorage(Settings.liquidGlassTransparencyKey)
+    private var liquidGlassTransparency = "standard"
+
+    /// デザイン選択肢はLiquid Glass／既存の2つ。
+    /// Liquid Glass時はタブバーだけ公式風の自前浮遊
+    /// カプセルになり、他は通常のLiquid Glass
+    private var designSelection: Binding<String> {
+        Binding(
+            get: { liquidGlass ? "liquid" : "classic" },
+            set: { liquidGlass = $0 != "classic" })
+    }
+    @AppStorage(Settings.logoTextKey) private var logoText = ""
+    @AppStorage(Settings.feedDensityKey) private var feedDensity = "standard"
+    @AppStorage(Settings.startScreenKey) private var startScreen = "ytlite"
+    @AppStorage(Settings.modeSwitchAnimationKey)
+    private var modeSwitchAnimation = "fade"
+    @AppStorage(Settings.musicArtworkQualityKey)
+    private var musicArtworkQuality = 720
+    @AppStorage(Settings.musicArtworkAnimationKey)
+    private var musicArtworkAnimation = true
+    @AppStorage(Settings.musicArtworkMatchAspectKey)
+    private var musicArtworkMatchAspect = false
+    @AppStorage(Settings.musicAmbientBackgroundKey)
+    private var musicAmbientBackground = true
+    @AppStorage(Settings.musicPlaylistIconFollowTrackKey)
+    private var playlistIconFollowTrack = false
+    @AppStorage(Settings.appLanguageKey)
+    private var appLanguage = Settings.defaultAppLanguage
+    @AppStorage(Settings.commentTranslationLanguageKey)
+    private var commentTranslationLanguage =
+        Settings.defaultCommentTranslationLanguage
+    @AppStorage(Settings.commentPretranslateKey)
+    private var commentPretranslate = true
+    @State private var dataSaver = Settings.dataSaverEnabled
+    // アプリアイコン（"default" / "circle"。実状態はシステム側が持つ）
+    @State private var appIcon =
+        UIApplication.shared.alternateIconName == "AppIconCircle"
+        ? "circle" : "default"
+    @State private var appIconError: String?
+    // ショート
+    @State private var shortsAutoScroll = Settings.shortsAutoScroll
+    @State private var prefetchSuppression = Settings.prefetchSuppressionEnabled
+    // DeArrow・SponsorBlock
+    @State private var dearrowThumbnail = Settings.dearrowThumbnailEnabled
+    @State private var dearrowTitle = Settings.dearrowTitleEnabled
+    @State private var sponsorBlock = Settings.sponsorBlockEnabled
+    @State private var sbSponsor = Settings.sponsorCategoryEnabled("sponsor")
+    @State private var sbSelfPromo = Settings.sponsorCategoryEnabled("selfpromo")
+    @State private var sbInteraction = Settings.sponsorCategoryEnabled("interaction")
+    @State private var sbIntroOutro = Settings.sponsorCategoryEnabled("introOutro")
+    // bot対策
+    @State private var rateLimit = Settings.rateLimitEnabled
+    @State private var cooldown = Settings.cooldownEnabled
+    // ダウンロード
+    @State private var downloadQuality = Settings.downloadQuality
+    @AppStorage(Settings.musicCacheEnabledKey)
+    private var musicCacheEnabled = true
+    // 履歴
+    @State private var localHistory = Settings.localHistoryEnabled
+    @State private var serverHistory = Settings.serverHistoryEnabled
+    @State private var confirmClearHistory = false
+    @AppStorage(Settings.metalHUDEnabledKey)
+    private var metalHUD = false
+    @AppStorage(Settings.requestHistoryEnabledKey)
+    private var requestHistory = false
+    @AppStorage(Settings.trafficHUDEnabledKey)
+    private var trafficHUD = false
+    @AppStorage(Settings.requestTickerEnabledKey)
+    private var requestTicker = false
+    // 公式風タブバー実験設定（設定→その他→実験）
+    @AppStorage(Settings.officialTabDarkTintKey)
+    private var officialTabDarkTint = YTExperimentDefaults.officialTabDarkTint
+    @AppStorage(Settings.officialTabDarkGlossTopKey)
+    private var officialTabDarkGlossTop =
+        YTExperimentDefaults.officialTabDarkGlossTop
+    @AppStorage(Settings.officialTabDarkGlossMiddleKey)
+    private var officialTabDarkGlossMiddle =
+        YTExperimentDefaults.officialTabDarkGlossMiddle
+    @AppStorage(Settings.officialTabDarkGlossBottomKey)
+    private var officialTabDarkGlossBottom =
+        YTExperimentDefaults.officialTabDarkGlossBottom
+    @AppStorage(Settings.officialTabDarkRimTopKey)
+    private var officialTabDarkRimTop =
+        YTExperimentDefaults.officialTabDarkRimTop
+    @AppStorage(Settings.officialTabDarkRimMiddleKey)
+    private var officialTabDarkRimMiddle =
+        YTExperimentDefaults.officialTabDarkRimMiddle
+    @AppStorage(Settings.officialTabDarkRimBottomKey)
+    private var officialTabDarkRimBottom =
+        YTExperimentDefaults.officialTabDarkRimBottom
+    @AppStorage(Settings.officialTabDarkPillKey)
+    private var officialTabDarkPill = YTExperimentDefaults.officialTabDarkPill
+    @AppStorage(Settings.officialTabDarkPillRimKey)
+    private var officialTabDarkPillRim =
+        YTExperimentDefaults.officialTabDarkPillRim
+    @AppStorage(Settings.officialTabDarkShadowKey)
+    private var officialTabDarkShadow =
+        YTExperimentDefaults.officialTabDarkShadow
+    @AppStorage(Settings.officialTabLightTintKey)
+    private var officialTabLightTint = YTExperimentDefaults.officialTabLightTint
+    @AppStorage(Settings.officialTabLightGlossTopKey)
+    private var officialTabLightGlossTop =
+        YTExperimentDefaults.officialTabLightGlossTop
+    @AppStorage(Settings.officialTabLightGlossMiddleKey)
+    private var officialTabLightGlossMiddle =
+        YTExperimentDefaults.officialTabLightGlossMiddle
+    @AppStorage(Settings.officialTabLightGlossBottomKey)
+    private var officialTabLightGlossBottom =
+        YTExperimentDefaults.officialTabLightGlossBottom
+    @AppStorage(Settings.officialTabLightRimTopKey)
+    private var officialTabLightRimTop =
+        YTExperimentDefaults.officialTabLightRimTop
+    @AppStorage(Settings.officialTabLightRimMiddleKey)
+    private var officialTabLightRimMiddle =
+        YTExperimentDefaults.officialTabLightRimMiddle
+    @AppStorage(Settings.officialTabLightRimBottomKey)
+    private var officialTabLightRimBottom =
+        YTExperimentDefaults.officialTabLightRimBottom
+    @AppStorage(Settings.officialTabLightPillKey)
+    private var officialTabLightPill = YTExperimentDefaults.officialTabLightPill
+    @AppStorage(Settings.officialTabLightPillRimKey)
+    private var officialTabLightPillRim =
+        YTExperimentDefaults.officialTabLightPillRim
+    @AppStorage(Settings.officialTabLightShadowKey)
+    private var officialTabLightShadow =
+        YTExperimentDefaults.officialTabLightShadow
+    @AppStorage(Settings.officialTabSaturationKey)
+    private var officialTabSaturation =
+        YTExperimentDefaults.officialTabSaturation
+    @AppStorage(Settings.officialTabRimWidthKey)
+    private var officialTabRimWidth = YTExperimentDefaults.officialTabRimWidth
+    @AppStorage(Settings.officialTabPillRimWidthKey)
+    private var officialTabPillRimWidth =
+        YTExperimentDefaults.officialTabPillRimWidth
+    @AppStorage(Settings.officialTabInactiveIconOpacityKey)
+    private var officialTabInactiveIconOpacity =
+        YTExperimentDefaults.officialTabInactiveIconOpacity
+    // マイページグラデーション実験設定（設定→その他→実験）
+    @AppStorage(Settings.myPageGradientDarkCenterKey)
+    private var myPageGradientDarkCenter =
+        YTExperimentDefaults.myPageGradientDarkCenter
+    @AppStorage(Settings.myPageGradientDarkMiddleKey)
+    private var myPageGradientDarkMiddle =
+        YTExperimentDefaults.myPageGradientDarkMiddle
+    @AppStorage(Settings.myPageGradientDarkOuterKey)
+    private var myPageGradientDarkOuter =
+        YTExperimentDefaults.myPageGradientDarkOuter
+    @AppStorage(Settings.myPageGradientLightCenterKey)
+    private var myPageGradientLightCenter =
+        YTExperimentDefaults.myPageGradientLightCenter
+    @AppStorage(Settings.myPageGradientLightMiddleKey)
+    private var myPageGradientLightMiddle =
+        YTExperimentDefaults.myPageGradientLightMiddle
+    @AppStorage(Settings.myPageGradientLightOuterKey)
+    private var myPageGradientLightOuter =
+        YTExperimentDefaults.myPageGradientLightOuter
+    @AppStorage(Settings.myPageGradientMiddleLocationKey)
+    private var myPageGradientMiddleLocation =
+        YTExperimentDefaults.myPageGradientMiddleLocation
+    @AppStorage(Settings.myPageGradientOuterLocationKey)
+    private var myPageGradientOuterLocation =
+        YTExperimentDefaults.myPageGradientOuterLocation
+    @AppStorage(Settings.myPageGradientRadiusKey)
+    private var myPageGradientRadius = YTExperimentDefaults.myPageGradientRadius
+    @AppStorage(Settings.myPageGradientHeightKey)
+    private var myPageGradientHeight = YTExperimentDefaults.myPageGradientHeight
+    @AppStorage(Settings.myPageGradientTopOverflowKey)
+    private var myPageGradientTopOverflow =
+        YTExperimentDefaults.myPageGradientTopOverflow
+    @AppStorage(Settings.myPageGradientCenterXKey)
+    private var myPageGradientCenterX =
+        YTExperimentDefaults.myPageGradientCenterX
+    @AppStorage(Settings.myPageGradientCenterYKey)
+    private var myPageGradientCenterY =
+        YTExperimentDefaults.myPageGradientCenterY
+    @AppStorage(Settings.myPageGradientSaturationKey)
+    private var myPageGradientSaturation =
+        YTExperimentDefaults.myPageGradientSaturation
+    @State private var storageSizeText = ""
+    @State private var doneMessage: String?
+    @State private var settingsInfo: SettingsInfo?
+    @State private var playlistDebug = Settings.playlistDebug
+    @State private var playlistDebugLoading = false
+    // 診断クリア後の再描画用
+    @State private var diagRevision = 0
+    @State private var diagExportURL: URL? = nil
+    // リンクから追加したプレイリスト（設定→その他）
+    @State private var linkedPlaylists = LinkedPlaylists.all()
+    @State private var linkedPlaylistInput = ""
+    @State private var linkedPlaylistError: String?
+    @State private var linkedPlaylistAdding = false
+    @State private var experimentCopied = false
+    @State private var skipPreviewTrigger = 0
+    // その他（更新確認）
+    @State private var updateChecking = false
+    @State private var updateMessage: String?
+    @State private var updateAvailable = false
+
+    private let qualityOptions = [0, 144, 240, 360, 480, 720, 1080, 1440, 2160]
+    private let rateOptions: [Double] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                // オフラインモードはYTLite／Music共通のため、
+                // カテゴリとは分けて設定トップの一番上に置く
+                Section {
+                    Toggle(isOn: $offlineMode) {
+                        HStack(spacing: 2) {
+                            Text(verbatim: L("オフラインモード"))
+                            SettingsInfoButton {
+                            settingsInfo = SettingsInfo(
+                                title: L("オフラインモード"),
+                                message: L("ONの間はYTLiteとMusicの通信を止め、キャッシュ済みの内容だけで表示・再生します。"))
+                            }
+                        }
+                    }
+                        .onChange(of: offlineMode) { _, value in
+                            Settings.offlineModeEnabled = value
+                        }
+                }
+                Section {
+                    NavigationLink(L("アカウント")) { accountPage }
+                    NavigationLink(L("再生")) { playbackPage }
+                    NavigationLink(L("表示")) { displayPage }
+                    NavigationLink(L("ショート")) { shortsPage }
+                    NavigationLink(L("音楽")) { musicPage }
+                    NavigationLink(L("その他")) { otherPage }
+                }
+                Section {
+                    storageLink
+                    NavigationLink(L("診断")) { diagnosticsPage }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .listRowBackground(YTColor.surface)
+            .background(YTColor.background)
+            .tint(YTColor.blue)
+            .navigationTitle(LK("設定"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(YTColor.background, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(L("完了")) { dismiss() }
+                        .foregroundColor(YTColor.primaryText)
+                }
+                .ytToolbarGlass(liquidGlass)
+            }
+        }
+        .onDisappear {
+            loginTask?.cancel()
+            loginTask = nil
+        }
+        .sheet(item: $settingsInfo) { info in
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(info.title)
+                        .font(.headline)
+                        .foregroundColor(YTColor.primaryText)
+                    Spacer()
+                    Button(L("閉じる")) { settingsInfo = nil }
+                        .font(.subheadline.weight(.semibold))
+                }
+                Text(info.message)
+                    .font(.subheadline)
+                    .foregroundColor(YTColor.secondaryText)
+                Spacer()
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .presentationDetents([.medium])
+            .ytSheetBackground()
+        }
+    }
+
+    private func infoHeader(_ title: String,
+                            _ message: String) -> some View {
+        HStack(spacing: 2) {
+            Text(verbatim: title)
+            SettingsInfoButton {
+                settingsInfo = SettingsInfo(title: title,
+                                            message: message)
+            }
+        }
+    }
+
+    // MARK: カテゴリ別ページ
+
+    private var playbackPage: some View {
+        Form {
+            playbackSection
+            danmakuSection
+            botSection
+        }
+        .animation(.easeInOut(duration: 0.2), value: danmakuDefault)
+        .animation(.easeInOut(duration: 0.2), value: backgroundPlayback)
+        .scrollContentBackground(.hidden)
+        .listRowBackground(YTColor.surface)
+        .background(YTColor.background)
+        .tint(YTColor.blue)
+        .navigationTitle(LK("再生"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+    }
+
+    private var displayPage: some View {
+        Form {
+            displaySection
+            dearrowSponsorSection
+        }
+        .animation(.easeInOut(duration: 0.2), value: sponsorBlock)
+        .animation(.easeInOut(duration: 0.2), value: liquidGlass)
+        .scrollContentBackground(.hidden)
+        .listRowBackground(YTColor.surface)
+        .background(YTColor.background)
+        .tint(YTColor.blue)
+        .navigationTitle(LK("表示"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+    }
+
+    private var shortsPage: some View {
+        Form {
+            shortsSection
+        }
+        .scrollContentBackground(.hidden)
+        .listRowBackground(YTColor.surface)
+        .background(YTColor.background)
+        .tint(YTColor.blue)
+        .navigationTitle(LK("ショート"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+    }
+
+    private var musicPage: some View {
+        Form {
+            musicSection
+            Section {
+                NavigationLink(L("リンクから追加したプレイリスト")) {
+                    linkedPlaylistsPage
+                }
+            }
+            lyricsSection
+            musicArtworkSection
+        }
+        .scrollContentBackground(.hidden)
+        .listRowBackground(YTColor.surface)
+        .background(YTColor.background)
+        .tint(YTColor.blue)
+        .navigationTitle(LK("音楽"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+    }
+
+    private var otherPage: some View {
+        Form {
+            Section {
+                NavigationLink(L("実験")) { experimentPage }
+            }
+            downloadSection
+            historySection
+            otherSection
+        }
+        .scrollContentBackground(.hidden)
+        .listRowBackground(YTColor.surface)
+        .background(YTColor.background)
+        .tint(YTColor.blue)
+        .navigationTitle(LK("その他"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+        .confirmationDialog(LK("視聴履歴をクリアしますか？"),
+                            isPresented: $confirmClearHistory,
+                            titleVisibility: .visible) {
+            Button(L("クリア"), role: .destructive) {
+                LocalWatchHistory.clear()
+                Settings.hiddenHistoryIDs = []
+                doneMessage = L("視聴履歴をクリアしました。")
+                onChange()
+            }
+            Button(L("キャンセル"), role: .cancel) {}
+        } message: {
+            Text(verbatim: L("このアプリで記録した履歴が消えます。サーバー側の履歴は消えません。"))
+        }
+    }
+
+    /// 診断。設定トップのストレージ管理の下に置く
+    /// （その他の中だと階層が深く、実機確認のたびに
+    /// 掘ることになるため）
+    private var diagnosticsPage: some View {
+        Form {
+            Section {
+                NavigationLink(L("通信")) { networkPage }
+            }
+            diagnosticsSection
+        }
+        .scrollContentBackground(.hidden)
+        .listRowBackground(YTColor.surface)
+        .background(YTColor.background)
+        .tint(YTColor.blue)
+        .navigationTitle(LK("診断"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+    }
+
+    /// 通信。HUD・リクエスト履歴とそのプレビュー
+    private var networkPage: some View {
+        let _ = diagRevision
+        // 未書き出し分も含むメモリ側の現在値を見る
+        let snapshot = RequestHistory.snapshot()
+        let history = snapshot.lines
+        let polling = snapshot.polling
+        return Form {
+            Section {
+                Toggle(LK("リクエスト履歴記録"),
+                       isOn: $requestHistory)
+                Toggle(LK("通信量HUD"), isOn: $trafficHUD)
+                Toggle(LK("リアルタイム通信表示"),
+                       isOn: $requestTicker)
+            } header: {
+                infoHeader(L("通信"), L("通信量HUDは指で移動できる。端末全体の通信量のため他アプリ分も混ざるが、加算はアプリ表示中とPiP／バックグラウンド再生中だけ。"))
+            }
+            Section {
+                HStack {
+                    Text(verbatim: Lf(
+                        "履歴%@件・ポーリング%@件",
+                        "\(history.count)", "\(polling)"))
+                        .font(.caption)
+                        .foregroundColor(.gray)
+                    Spacer()
+                    Button {
+                        diagRevision += 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .accessibilityLabel(L("再読み込み"))
+                    }
+                }
+                Button(L("履歴をコピー")) {
+                    UIPasteboard.general.string =
+                        RequestHistory.text()
+                }
+                Button(L("履歴をtxtでエクスポート")) {
+                    let url = FileManager.default
+                        .temporaryDirectory
+                        .appendingPathComponent(
+                            "ytlite-history.txt")
+                    try? RequestHistory.text().write(
+                        to: url, atomically: true,
+                        encoding: .utf8)
+                    diagExportURL = url
+                }
+                .sheet(isPresented: Binding(
+                    get: { diagExportURL != nil },
+                    set: { if !$0 { diagExportURL = nil } })) {
+                    if let diagExportURL {
+                        ShareLink(item: diagExportURL) {
+                            Text(verbatim: L("共有"))
+                        }
+                        .presentationDetents([.height(160)])
+                    }
+                }
+                Button(L("履歴をクリア"), role: .destructive) {
+                    RequestHistory.clear()
+                    diagRevision += 1
+                }
+            }
+            Section(LK("プレビュー")) {
+                if history.isEmpty {
+                    Text(verbatim: L("記録なし"))
+                        .font(.caption)
+                        .foregroundColor(.gray)
+                } else {
+                    Text(verbatim: history
+                        .joined(separator: "\n"))
+                        .font(.system(size: 10,
+                                      design: .monospaced))
+                        .lineSpacing(1)
+                        .foregroundColor(.gray)
+                        .textSelection(.enabled)
+                        .listRowInsets(EdgeInsets(
+                            top: 6, leading: 12,
+                            bottom: 6, trailing: 12))
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .listRowBackground(YTColor.surface)
+        .background(YTColor.background)
+        .tint(YTColor.blue)
+        .navigationTitle(LK("通信"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background,
+                           for: .navigationBar)
+    }
+
+    /// リンクから追加したプレイリストの管理。
+    /// 別アカウントの限定公開・共同制作者プレイリストは
+    /// デバイスコードの一覧に返らないため、共有リンクの
+    /// list= のIDだけを覚えて一覧へ統合する。追加時は
+    /// タイトル等を取得できてから保存し、取得できない
+    /// リンクは追加しない（誤ったIDを残さないため）
+    private var linkedPlaylistsPage: some View {
+        Form {
+            Section {
+                TextField(LK("共有リンクまたはプレイリストID"),
+                          text: $linkedPlaylistInput,
+                          axis: .vertical)
+                    .lineLimit(1...3)
+                    .font(.caption)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                Button {
+                    addLinkedPlaylist()
+                } label: {
+                    HStack {
+                        Text(verbatim: L("追加"))
+                        if linkedPlaylistAdding {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(linkedPlaylistAdding
+                    || linkedPlaylistInput
+                        .trimmingCharacters(
+                            in: .whitespacesAndNewlines)
+                        .isEmpty)
+                if let linkedPlaylistError {
+                    Text(linkedPlaylistError)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+            } header: {
+                infoHeader(L("リンクから追加したプレイリスト"),
+                           L("共有リンクのlist=のIDだけを覚えます。追加したプレイリストはマイページとMusicライブラリの一覧に並びます。"))
+            }
+            Section {
+                if linkedPlaylists.isEmpty {
+                    Text(verbatim: L("追加したプレイリストはありません"))
+                        .foregroundColor(.gray)
+                } else {
+                    ForEach(linkedPlaylists) { playlist in
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Rectangle()
+                                    .fill(YTColor.placeholder)
+                                // 86pt枠×3倍（マイページの
+                                // プレイリスト行と同じ理由で258）
+                                CachedImage(
+                                    url: playlist.thumbnailURL,
+                                    maxPixelSize: 258)
+                            }
+                            .frame(width: 86, height: 48)
+                            .clipped()
+                            .cornerRadius(6)
+                            VStack(alignment: .leading,
+                                   spacing: 2) {
+                                Text(playlist.title)
+                                    .lineLimit(2)
+                                if let count =
+                                    playlist.videoCountText {
+                                    Text(count)
+                                        .font(.caption2)
+                                        .foregroundColor(.gray)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .swipeActions(edge: .trailing,
+                                      allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                LinkedPlaylists.remove(
+                                    id: playlist.id)
+                                linkedPlaylists =
+                                    LinkedPlaylists.all()
+                                onChange()
+                            } label: {
+                                Label(L("削除"),
+                                      systemImage: "trash")
+                            }
+                            // 全体のtintがdestructiveの赤背景を
+                            // 上書きするため赤を明示する
+                            .tint(.red)
+                        }
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .listRowBackground(YTColor.surface)
+        .background(YTColor.background)
+        .tint(YTColor.blue)
+        .navigationTitle(LK("リンクから追加したプレイリスト"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+        .onAppear {
+            linkedPlaylists = LinkedPlaylists.all()
+        }
+    }
+
+    private func addLinkedPlaylist() {
+        guard let id = LinkedPlaylists.playlistID(
+            from: linkedPlaylistInput) else {
+            linkedPlaylistError =
+                L("リンクからプレイリストIDを読み取れませんでした。")
+            return
+        }
+        guard !LinkedPlaylists.contains(id) else {
+            linkedPlaylistError =
+                L("このプレイリストは追加済みです。")
+            return
+        }
+        linkedPlaylistError = nil
+        linkedPlaylistAdding = true
+        Task {
+            let item = await InnerTubeData()
+                .playlistMetadata(id: id)
+            linkedPlaylistAdding = false
+            guard let item else {
+                linkedPlaylistError =
+                    L("プレイリストを取得できませんでした。リンクを確認してください。")
+                return
+            }
+            guard LinkedPlaylists.add(item) else {
+                linkedPlaylistError =
+                    L("このプレイリストは追加済みです。")
+                return
+            }
+            linkedPlaylists = LinkedPlaylists.all()
+            linkedPlaylistInput = ""
+            onChange()
+        }
+    }
+
+    private var experimentPage: some View {
+        Form {
+            Section {
+                Button {
+                    UIPasteboard.general.string =
+                        experimentChangedText
+                    experimentCopied = true
+                    Task {
+                        try? await Task.sleep(
+                            nanoseconds: 2_000_000_000)
+                        experimentCopied = false
+                    }
+                } label: {
+                    Label {
+                        Text(verbatim: experimentCopied
+                             ? L("コピーしました")
+                             : experimentChangedCount == 0
+                                ? L("変更した項目はありません")
+                                : Lf("変更した項目だけコピー（%@件）",
+                                     "\(experimentChangedCount)"))
+                    } icon: {
+                        Image(systemName: experimentCopied
+                              ? "checkmark" : "doc.on.doc")
+                    }
+                }
+                .disabled(experimentChangedCount == 0)
+            } header: {
+                infoHeader(L("実験"),
+                           L("初期値と違う項目だけをコピーします。"))
+            }
+            Section {
+                DisclosureGroup(L("スキップアニメーション")) {
+                HStack {
+                    Spacer()
+                    SkipTrianglesView(direction: 1, trigger: skipPreviewTrigger)
+                    Spacer()
+                    Button(L("プレビュー")) { skipPreviewTrigger += 1 }
+                }
+                OfficialTabBarValueRow(title: L("速度（秒）"), value: $skipDuration, defaultValue: 0.45, range: 0.1...1, step: 0.01)
+                OfficialTabBarValueRow(title: L("端縮小開始"), value: $skipEdgeFadeStart, defaultValue: 0, range: 0...0.9, step: 0.01)
+                OfficialTabBarValueRow(title: L("端縮小時間"), value: $skipEdgeFadeDuration, defaultValue: 0.08, range: 0.01...1, step: 0.01)
+                OfficialTabBarValueRow(title: L("元内が進む遅れ"), value: $skipMoveDelay, defaultValue: 0, range: 0...0.9, step: 0.01)
+                OfficialTabBarValueRow(title: L("元内が進む速さ"), value: $skipMoveSpeed, defaultValue: 1, range: 0.3...3, step: 0.05)
+                OfficialTabBarValueRow(title: L("新内ズーム開始"), value: $skipDelay, defaultValue: 0.65, range: 0...0.9, step: 0.01)
+                OfficialTabBarValueRow(title: L("新内ズーム時間"), value: $skipInnerFadeDuration, defaultValue: 0.35, range: 0.01...1, step: 0.01)
+                }
+            } header: {
+                Text(verbatim: L("Music"))
+            }
+            if liquidGlass {
+            Section {
+                DisclosureGroup(L("公式風タブバー（ダーク）")) {
+                OfficialTabBarValueRow(
+                    title: L("黒tint濃さ"),
+                    value: $officialTabDarkTint,
+                    defaultValue: YTExperimentDefaults.officialTabDarkTint,
+                    range: 0...0.9, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("光沢・上（白）"),
+                    value: $officialTabDarkGlossTop,
+                    defaultValue: YTExperimentDefaults.officialTabDarkGlossTop,
+                    range: 0...0.5, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("光沢・中（白）"),
+                    value: $officialTabDarkGlossMiddle,
+                    defaultValue:
+                        YTExperimentDefaults.officialTabDarkGlossMiddle,
+                    range: 0...0.5, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("光沢・下（黒）"),
+                    value: $officialTabDarkGlossBottom,
+                    defaultValue:
+                        YTExperimentDefaults.officialTabDarkGlossBottom,
+                    range: 0...0.5, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("縁・上（白）"),
+                    value: $officialTabDarkRimTop,
+                    defaultValue: YTExperimentDefaults.officialTabDarkRimTop,
+                    range: 0...0.9, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("縁・中（白）"),
+                    value: $officialTabDarkRimMiddle,
+                    defaultValue: YTExperimentDefaults.officialTabDarkRimMiddle,
+                    range: 0...0.9, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("縁・下（白）"),
+                    value: $officialTabDarkRimBottom,
+                    defaultValue: YTExperimentDefaults.officialTabDarkRimBottom,
+                    range: 0...0.9, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("ピル（白）"),
+                    value: $officialTabDarkPill,
+                    defaultValue: YTExperimentDefaults.officialTabDarkPill,
+                    range: 0...0.5, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("ピル縁（白）"),
+                    value: $officialTabDarkPillRim,
+                    defaultValue: YTExperimentDefaults.officialTabDarkPillRim,
+                    range: 0...0.5, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("影（黒）"),
+                    value: $officialTabDarkShadow,
+                    defaultValue: YTExperimentDefaults.officialTabDarkShadow,
+                    range: 0...0.6, step: 0.01)
+                            }
+            } header: {
+                infoHeader(L("公式風タブバー（ダーク）"), L("Liquid Glass時のタブバーだけに効く。値は保存され、変更はすぐ反映される。"))
+            }
+            Section {
+                DisclosureGroup(L("公式風タブバー（ライト）")) {
+                OfficialTabBarValueRow(
+                    title: L("白tint濃さ"),
+                    value: $officialTabLightTint,
+                    defaultValue: YTExperimentDefaults.officialTabLightTint,
+                    range: 0...0.9, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("光沢・上（白）"),
+                    value: $officialTabLightGlossTop,
+                    defaultValue: YTExperimentDefaults.officialTabLightGlossTop,
+                    range: 0...0.5, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("光沢・中（白）"),
+                    value: $officialTabLightGlossMiddle,
+                    defaultValue:
+                        YTExperimentDefaults.officialTabLightGlossMiddle,
+                    range: 0...0.5, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("光沢・下（黒）"),
+                    value: $officialTabLightGlossBottom,
+                    defaultValue:
+                        YTExperimentDefaults.officialTabLightGlossBottom,
+                    range: 0...0.5, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("縁・上（白）"),
+                    value: $officialTabLightRimTop,
+                    defaultValue: YTExperimentDefaults.officialTabLightRimTop,
+                    range: 0...0.9, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("縁・中（白）"),
+                    value: $officialTabLightRimMiddle,
+                    defaultValue:
+                        YTExperimentDefaults.officialTabLightRimMiddle,
+                    range: 0...0.9, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("縁・下（白）"),
+                    value: $officialTabLightRimBottom,
+                    defaultValue:
+                        YTExperimentDefaults.officialTabLightRimBottom,
+                    range: 0...0.9, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("ピル（黒）"),
+                    value: $officialTabLightPill,
+                    defaultValue: YTExperimentDefaults.officialTabLightPill,
+                    range: 0...0.5, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("ピル縁（白）"),
+                    value: $officialTabLightPillRim,
+                    defaultValue: YTExperimentDefaults.officialTabLightPillRim,
+                    range: 0...0.5, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("影（黒）"),
+                    value: $officialTabLightShadow,
+                    defaultValue: YTExperimentDefaults.officialTabLightShadow,
+                    range: 0...0.6, step: 0.01)
+                            }
+            } header: {
+                Text(verbatim: L("公式風タブバー（ライト）"))
+            }
+            Section {
+                DisclosureGroup(L("公式風タブバー（共通）")) {
+                OfficialTabBarValueRow(
+                    title: L("彩度"),
+                    value: $officialTabSaturation,
+                    defaultValue: YTExperimentDefaults.officialTabSaturation,
+                    range: 0.5...2, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("縁の太さ"),
+                    value: $officialTabRimWidth,
+                    defaultValue: YTExperimentDefaults.officialTabRimWidth,
+                    range: 0...3, step: 0.05)
+                OfficialTabBarValueRow(
+                    title: L("ピル縁の太さ"),
+                    value: $officialTabPillRimWidth,
+                    defaultValue: YTExperimentDefaults.officialTabPillRimWidth,
+                    range: 0...3, step: 0.05)
+                OfficialTabBarValueRow(
+                    title: L("非選択アイコンの不透明度"),
+                    value: $officialTabInactiveIconOpacity,
+                    defaultValue:
+                        YTExperimentDefaults.officialTabInactiveIconOpacity,
+                    range: 0...1, step: 0.01)
+                            }
+            } header: {
+                Text(verbatim: L("公式風タブバー（共通）"))
+            }
+            }
+            Section {
+                DisclosureGroup(L("マイページグラデーション（ダーク）")) {
+                OfficialTabBarValueRow(
+                    title: L("中心の濃さ"),
+                    value: $myPageGradientDarkCenter,
+                    defaultValue: YTExperimentDefaults.myPageGradientDarkCenter,
+                    range: 0...1, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("中間の濃さ"),
+                    value: $myPageGradientDarkMiddle,
+                    defaultValue: YTExperimentDefaults.myPageGradientDarkMiddle,
+                    range: 0...1, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("外側の濃さ"),
+                    value: $myPageGradientDarkOuter,
+                    defaultValue: YTExperimentDefaults.myPageGradientDarkOuter,
+                    range: 0...1, step: 0.01)
+                            }
+            } header: {
+                infoHeader(L("マイページグラデーション（ダーク）"), L("アカウントアイコンの代表色を使う放射グラデーション。値は保存され、変更はすぐ反映される。"))
+            }
+            Section {
+                DisclosureGroup(L("マイページグラデーション（ライト）")) {
+                OfficialTabBarValueRow(
+                    title: L("中心の濃さ"),
+                    value: $myPageGradientLightCenter,
+                    defaultValue:
+                        YTExperimentDefaults.myPageGradientLightCenter,
+                    range: 0...1, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("中間の濃さ"),
+                    value: $myPageGradientLightMiddle,
+                    defaultValue:
+                        YTExperimentDefaults.myPageGradientLightMiddle,
+                    range: 0...1, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("外側の濃さ"),
+                    value: $myPageGradientLightOuter,
+                    defaultValue: YTExperimentDefaults.myPageGradientLightOuter,
+                    range: 0...1, step: 0.01)
+                            }
+            } header: {
+                Text(verbatim: L("マイページグラデーション（ライト）"))
+            }
+            Section {
+                DisclosureGroup(L("マイページグラデーション（共通）")) {
+                OfficialTabBarValueRow(
+                    title: L("中間位置"),
+                    value: $myPageGradientMiddleLocation,
+                    defaultValue:
+                        YTExperimentDefaults.myPageGradientMiddleLocation,
+                    range: 0...1, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("外側位置"),
+                    value: $myPageGradientOuterLocation,
+                    defaultValue:
+                        YTExperimentDefaults.myPageGradientOuterLocation,
+                    range: 0...1, step: 0.01)
+                OfficialTabBarValueRow(
+                    title: L("半径"),
+                    value: $myPageGradientRadius,
+                    defaultValue: YTExperimentDefaults.myPageGradientRadius,
+                    range: 50...1000, step: 10)
+                OfficialTabBarValueRow(
+                    title: L("高さ"),
+                    value: $myPageGradientHeight,
+                    defaultValue: YTExperimentDefaults.myPageGradientHeight,
+                    range: 100...1200, step: 10)
+                OfficialTabBarValueRow(
+                    title: L("上へのはみ出し"),
+                    value: $myPageGradientTopOverflow,
+                    defaultValue:
+                        YTExperimentDefaults.myPageGradientTopOverflow,
+                    range: 0...400, step: 10)
+                OfficialTabBarValueRow(
+                    title: L("中心X"),
+                    value: $myPageGradientCenterX,
+                    defaultValue: YTExperimentDefaults.myPageGradientCenterX,
+                    range: 0...200, step: 1)
+                OfficialTabBarValueRow(
+                    title: L("中心Y"),
+                    value: $myPageGradientCenterY,
+                    defaultValue: YTExperimentDefaults.myPageGradientCenterY,
+                    range: -100...300, step: 1)
+                OfficialTabBarValueRow(
+                    title: L("彩度"),
+                    value: $myPageGradientSaturation,
+                    defaultValue: YTExperimentDefaults.myPageGradientSaturation,
+                    range: 0...2, step: 0.01)
+                }
+            } header: {
+                infoHeader(L("マイページグラデーション（共通）"), L("中心X・中心Yはマイページ先頭からの位置（pt）。初期値はアカウントアイコンの中心。"))
+            }
+            Section {
+                if liquidGlass {
+                    Button(L("公式風タブバーを初期値に戻す"),
+                           role: .destructive) {
+                        resetOfficialTabBarValues()
+                    }
+                }
+                Button(L("マイページグラデーションを初期値に戻す"),
+                       role: .destructive) {
+                    resetMyPageGradientValues()
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .listRowBackground(YTColor.surface)
+        .background(YTColor.background)
+        .tint(YTColor.blue)
+        .navigationTitle(LK("実験"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button(L("完了")) {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil, from: nil, for: nil)
+                }
+            }
+        }
+    }
+
+    /// 実験の全項目（セクション・項目名・現在値・初期値）。
+    /// 変更した項目だけのコピー用で、項目名が重なる
+    /// ダーク／ライト等もセクション名で区別できる形にする
+    private var experimentValueGroups:
+        [(section: String,
+          items: [(title: String, value: Double,
+                   defaultValue: Double)])] {
+        [
+            (L("スキップアニメーション"), [
+                (L("速度（秒）"), skipDuration, 0.45),
+                (L("端縮小開始"), skipEdgeFadeStart, 0),
+                (L("端縮小時間"), skipEdgeFadeDuration, 0.08),
+                (L("元内が進む遅れ"), skipMoveDelay, 0),
+                (L("元内が進む速さ"), skipMoveSpeed, 1),
+                (L("新内ズーム開始"), skipDelay, 0.65),
+                (L("新内ズーム時間"), skipInnerFadeDuration, 0.35),
+            ]),
+            (L("公式風タブバー（ダーク）"), [
+                (L("黒tint濃さ"), officialTabDarkTint,
+                 YTExperimentDefaults.officialTabDarkTint),
+                (L("光沢・上（白）"),
+                 officialTabDarkGlossTop,
+                 YTExperimentDefaults.officialTabDarkGlossTop),
+                (L("光沢・中（白）"),
+                 officialTabDarkGlossMiddle,
+                 YTExperimentDefaults.officialTabDarkGlossMiddle),
+                (L("光沢・下（黒）"),
+                 officialTabDarkGlossBottom,
+                 YTExperimentDefaults.officialTabDarkGlossBottom),
+                (L("縁・上（白）"),
+                 officialTabDarkRimTop,
+                 YTExperimentDefaults.officialTabDarkRimTop),
+                (L("縁・中（白）"),
+                 officialTabDarkRimMiddle,
+                 YTExperimentDefaults.officialTabDarkRimMiddle),
+                (L("縁・下（白）"),
+                 officialTabDarkRimBottom,
+                 YTExperimentDefaults.officialTabDarkRimBottom),
+                (L("ピル（白）"), officialTabDarkPill,
+                 YTExperimentDefaults.officialTabDarkPill),
+                (L("ピル縁（白）"),
+                 officialTabDarkPillRim,
+                 YTExperimentDefaults.officialTabDarkPillRim),
+                (L("影（黒）"), officialTabDarkShadow,
+                 YTExperimentDefaults.officialTabDarkShadow),
+            ]),
+            (L("公式風タブバー（ライト）"), [
+                (L("白tint濃さ"), officialTabLightTint,
+                 YTExperimentDefaults.officialTabLightTint),
+                (L("光沢・上（白）"),
+                 officialTabLightGlossTop,
+                 YTExperimentDefaults.officialTabLightGlossTop),
+                (L("光沢・中（白）"),
+                 officialTabLightGlossMiddle,
+                 YTExperimentDefaults.officialTabLightGlossMiddle),
+                (L("光沢・下（黒）"),
+                 officialTabLightGlossBottom,
+                 YTExperimentDefaults.officialTabLightGlossBottom),
+                (L("縁・上（白）"),
+                 officialTabLightRimTop,
+                 YTExperimentDefaults.officialTabLightRimTop),
+                (L("縁・中（白）"),
+                 officialTabLightRimMiddle,
+                 YTExperimentDefaults.officialTabLightRimMiddle),
+                (L("縁・下（白）"),
+                 officialTabLightRimBottom,
+                 YTExperimentDefaults.officialTabLightRimBottom),
+                (L("ピル（黒）"), officialTabLightPill,
+                 YTExperimentDefaults.officialTabLightPill),
+                (L("ピル縁（白）"),
+                 officialTabLightPillRim,
+                 YTExperimentDefaults.officialTabLightPillRim),
+                (L("影（黒）"), officialTabLightShadow,
+                 YTExperimentDefaults.officialTabLightShadow),
+            ]),
+            (L("公式風タブバー（共通）"), [
+                (L("彩度"), officialTabSaturation,
+                 YTExperimentDefaults.officialTabSaturation),
+                (L("縁の太さ"), officialTabRimWidth,
+                 YTExperimentDefaults.officialTabRimWidth),
+                (L("ピル縁の太さ"),
+                 officialTabPillRimWidth,
+                 YTExperimentDefaults.officialTabPillRimWidth),
+                (L("非選択アイコンの不透明度"),
+                 officialTabInactiveIconOpacity,
+                 YTExperimentDefaults.officialTabInactiveIconOpacity),
+            ]),
+            (L("マイページグラデーション（ダーク）"), [
+                (L("中心の濃さ"),
+                 myPageGradientDarkCenter,
+                 YTExperimentDefaults.myPageGradientDarkCenter),
+                (L("中間の濃さ"),
+                 myPageGradientDarkMiddle,
+                 YTExperimentDefaults.myPageGradientDarkMiddle),
+                (L("外側の濃さ"),
+                 myPageGradientDarkOuter,
+                 YTExperimentDefaults.myPageGradientDarkOuter),
+            ]),
+            (L("マイページグラデーション（ライト）"), [
+                (L("中心の濃さ"),
+                 myPageGradientLightCenter,
+                 YTExperimentDefaults.myPageGradientLightCenter),
+                (L("中間の濃さ"),
+                 myPageGradientLightMiddle,
+                 YTExperimentDefaults.myPageGradientLightMiddle),
+                (L("外側の濃さ"),
+                 myPageGradientLightOuter,
+                 YTExperimentDefaults.myPageGradientLightOuter),
+            ]),
+            (L("マイページグラデーション（共通）"), [
+                (L("中間位置"),
+                 myPageGradientMiddleLocation,
+                 YTExperimentDefaults.myPageGradientMiddleLocation),
+                (L("外側位置"),
+                 myPageGradientOuterLocation,
+                 YTExperimentDefaults.myPageGradientOuterLocation),
+                (L("半径"), myPageGradientRadius,
+                 YTExperimentDefaults.myPageGradientRadius),
+                (L("高さ"), myPageGradientHeight,
+                 YTExperimentDefaults.myPageGradientHeight),
+                (L("上へのはみ出し"),
+                 myPageGradientTopOverflow,
+                 YTExperimentDefaults.myPageGradientTopOverflow),
+                (L("中心X"), myPageGradientCenterX,
+                 YTExperimentDefaults.myPageGradientCenterX),
+                (L("中心Y"), myPageGradientCenterY,
+                 YTExperimentDefaults.myPageGradientCenterY),
+                (L("彩度"), myPageGradientSaturation,
+                 YTExperimentDefaults.myPageGradientSaturation),
+            ]),
+        ]
+    }
+
+    /// 初期値と違う項目だけ。表示（小数2桁）で同じに
+    /// 見える微差は変更に数えない
+    private var experimentChangedGroups:
+        [(section: String,
+          items: [(title: String, value: Double,
+                   defaultValue: Double)])] {
+        experimentValueGroups.compactMap { group in
+            let changed = group.items.filter {
+                experimentFormatted($0.value)
+                    != experimentFormatted($0.defaultValue)
+            }
+            guard !changed.isEmpty else { return nil }
+            return (section: group.section, items: changed)
+        }
+    }
+
+    private var experimentChangedCount: Int {
+        experimentChangedGroups.reduce(0) { $0 + $1.items.count }
+    }
+
+    private var experimentChangedText: String {
+        experimentChangedGroups.map { group in
+            ([group.section] + group.items.map { item in
+                "\(item.title): "
+                    + experimentFormatted(item.value)
+                    + " (" + String(
+                        format: L("初期値 %@"),
+                        experimentFormatted(item.defaultValue))
+                    + ")"
+            }).joined(separator: "\n")
+        }.joined(separator: "\n\n")
+    }
+
+    /// 小数2桁を基本に、数値入力でそれより細かく
+    /// 入れた値は末尾の0だけ落として残す
+    private func experimentFormatted(_ number: Double) -> String {
+        var text = String(format: "%.4f", number)
+        while text.hasSuffix("0"),
+              let dot = text.lastIndex(of: "."),
+              text.distance(from: dot, to: text.endIndex) > 3 {
+            text.removeLast()
+        }
+        return text
+    }
+
+    private func resetOfficialTabBarValues() {
+        officialTabDarkTint = YTExperimentDefaults.officialTabDarkTint
+        officialTabDarkGlossTop = YTExperimentDefaults.officialTabDarkGlossTop
+        officialTabDarkGlossMiddle =
+            YTExperimentDefaults.officialTabDarkGlossMiddle
+        officialTabDarkGlossBottom =
+            YTExperimentDefaults.officialTabDarkGlossBottom
+        officialTabDarkRimTop = YTExperimentDefaults.officialTabDarkRimTop
+        officialTabDarkRimMiddle = YTExperimentDefaults.officialTabDarkRimMiddle
+        officialTabDarkRimBottom = YTExperimentDefaults.officialTabDarkRimBottom
+        officialTabDarkPill = YTExperimentDefaults.officialTabDarkPill
+        officialTabDarkPillRim = YTExperimentDefaults.officialTabDarkPillRim
+        officialTabDarkShadow = YTExperimentDefaults.officialTabDarkShadow
+        officialTabLightTint = YTExperimentDefaults.officialTabLightTint
+        officialTabLightGlossTop = YTExperimentDefaults.officialTabLightGlossTop
+        officialTabLightGlossMiddle =
+            YTExperimentDefaults.officialTabLightGlossMiddle
+        officialTabLightGlossBottom =
+            YTExperimentDefaults.officialTabLightGlossBottom
+        officialTabLightRimTop = YTExperimentDefaults.officialTabLightRimTop
+        officialTabLightRimMiddle =
+            YTExperimentDefaults.officialTabLightRimMiddle
+        officialTabLightRimBottom =
+            YTExperimentDefaults.officialTabLightRimBottom
+        officialTabLightPill = YTExperimentDefaults.officialTabLightPill
+        officialTabLightPillRim = YTExperimentDefaults.officialTabLightPillRim
+        officialTabLightShadow = YTExperimentDefaults.officialTabLightShadow
+        officialTabSaturation = YTExperimentDefaults.officialTabSaturation
+        officialTabRimWidth = YTExperimentDefaults.officialTabRimWidth
+        officialTabPillRimWidth = YTExperimentDefaults.officialTabPillRimWidth
+        officialTabInactiveIconOpacity =
+            YTExperimentDefaults.officialTabInactiveIconOpacity
+    }
+
+    private func resetMyPageGradientValues() {
+        myPageGradientDarkCenter = YTExperimentDefaults.myPageGradientDarkCenter
+        myPageGradientDarkMiddle = YTExperimentDefaults.myPageGradientDarkMiddle
+        myPageGradientDarkOuter = YTExperimentDefaults.myPageGradientDarkOuter
+        myPageGradientLightCenter =
+            YTExperimentDefaults.myPageGradientLightCenter
+        myPageGradientLightMiddle =
+            YTExperimentDefaults.myPageGradientLightMiddle
+        myPageGradientLightOuter = YTExperimentDefaults.myPageGradientLightOuter
+        myPageGradientMiddleLocation =
+            YTExperimentDefaults.myPageGradientMiddleLocation
+        myPageGradientOuterLocation =
+            YTExperimentDefaults.myPageGradientOuterLocation
+        myPageGradientRadius = YTExperimentDefaults.myPageGradientRadius
+        myPageGradientHeight = YTExperimentDefaults.myPageGradientHeight
+        myPageGradientTopOverflow =
+            YTExperimentDefaults.myPageGradientTopOverflow
+        myPageGradientCenterX = YTExperimentDefaults.myPageGradientCenterX
+        myPageGradientCenterY = YTExperimentDefaults.myPageGradientCenterY
+        myPageGradientSaturation = YTExperimentDefaults.myPageGradientSaturation
+    }
+
+    private var accountPage: some View {
+        Form {
+            oauthSection
+        }
+        .scrollContentBackground(.hidden)
+        .listRowBackground(YTColor.surface)
+        .background(YTColor.background)
+        .tint(YTColor.blue)
+        .navigationTitle(LK("アカウント"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+        .task {
+            if oauthLoggedIn {
+                accountInfo = await InnerTubeData().account()
+            }
+        }
+    }
+
+    // MARK: bot対策
+
+    private var botSection: some View {
+        Section {
+            Toggle(LK("レート制限"), isOn: $rateLimit)
+                .onChange(of: rateLimit) { _, value in
+                    Settings.rateLimitEnabled = value
+                }
+            Toggle(LK("クールダウン"), isOn: $cooldown)
+                .onChange(of: cooldown) { _, value in
+                    Settings.cooldownEnabled = value
+                }
+        } header: {
+            infoHeader(L("bot対策"), L("bot判定されにくくするための仕組み。OFFにすると再生開始は速くなる場合があるが、判定されやすくなる。"))
+        }
+    }
+
+    // MARK: 再生
+
+    private var playbackSection: some View {
+        Section(LK("再生")) {
+            Picker(LK("デフォルト画質"), selection: $defaultQuality) {
+                ForEach(qualityOptions, id: \.self) { height in
+                    Text(height == 0 ? L("自動") : "\(height)p").tag(height)
+                }
+            }
+            .onChange(of: defaultQuality) { _, value in
+                Settings.defaultQualityHeight = value
+            }
+            .onChange(of: musicAudioQuality) { _, value in
+                Settings.musicAudioQualityKbps = value
+            }
+            Toggle(isOn: $startupQualityCap) {
+                HStack(spacing: 2) {
+                    Text(verbatim: L("開始時の画質を下げる"))
+                    SettingsInfoButton {
+                    settingsInfo = SettingsInfo(
+                        title: L("開始時の画質を下げる"),
+                        message: L("動画の開始から2秒間は画質を480p30までに制限して、再生開始を速くします。その後は通常の画質に戻ります。ライブとMusicには適用されません。"))
+                    }
+                }
+            }
+                .onChange(of: startupQualityCap) { _, value in
+                    Settings.startupQualityCap = value
+                }
+            Picker(LK("デフォルト速度"), selection: $defaultRate) {
+                ForEach(rateOptions, id: \.self) { rate in
+                    Text(rate == 1.0 ? L("標準") : "\(rate.formatted())x").tag(rate)
+                }
+            }
+            .onChange(of: defaultRate) { _, value in
+                Settings.defaultRate = value
+            }
+            Toggle(LK("自動再生"), isOn: $autoplayNext)
+                .onChange(of: autoplayNext) { _, value in
+                    Settings.autoplayNext = value
+                }
+            Toggle(LK("バックグラウンド再生"), isOn: $backgroundPlayback)
+                .onChange(of: backgroundPlayback) { _, value in
+                    Settings.backgroundPlayback = value
+                }
+            if backgroundPlayback {
+                Toggle(LK("自動PiP"), isOn: $autoPiP)
+                    .onChange(of: autoPiP) { _, value in
+                        Settings.autoPiP = value
+                    }
+            }
+            Toggle(isOn: $mixWithOthers) {
+                HStack(spacing: 2) {
+                    Text(verbatim: L("他アプリと同時再生"))
+                    SettingsInfoButton {
+                    settingsInfo = SettingsInfo(
+                        title: L("他アプリと同時再生"),
+                        message: L("ONにすると他アプリの音声と同時に再生できるが、ロック画面やコントロールセンターのNowPlaying表示とリモコン操作が出なくなる。"))
+                    }
+                }
+            }
+                .onChange(of: mixWithOthers) { _, value in
+                    Settings.mixWithOthers = value
+                    try? AVAudioSession.sharedInstance().setCategory(
+                        .playback, mode: .moviePlayback,
+                        options: value ? [.mixWithOthers] : [])
+                }
+            Toggle(LK("字幕"), isOn: $captionsDefault)
+                .onChange(of: captionsDefault) { _, value in
+                    Settings.captionsDefault = value
+                }
+            Toggle(LK("ボタン遅延表示方式"),
+                   isOn: $tapDelay)
+            Toggle(isOn: $miniTransitionAnimation) {
+                HStack(spacing: 2) {
+                    Text(verbatim: L("ミニプレーヤー遷移アニメーション"))
+                    SettingsInfoButton {
+                        settingsInfo = SettingsInfo(
+                            title: L("ミニプレーヤー遷移アニメーション"),
+                            message: L("OFFにすると、ミニプレーヤーへの縮小と動画ページへの拡大を、位置や大きさを動かさずフェードだけで切り替えます。遷移中の描画が減る分、軽くなります。"))
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: 音楽
+
+    private var musicSection: some View {
+        Section(LK("音楽")) {
+            Toggle(LK("アートワーク背景"),
+                   isOn: $musicAmbientBackground)
+            Toggle(isOn: $playlistIconFollowTrack) {
+                HStack(spacing: 2) {
+                    Text(verbatim: L("アイコンを再生中の曲にする"))
+                    SettingsInfoButton {
+                        settingsInfo = SettingsInfo(
+                            title: L("アイコンを再生中の曲にする"),
+                            message: L("ONにすると、再生元プレイリストのアイコンが再生中の曲のアートワークにフェードで切り替わります。OFFでは元のプレイリストアイコンのままです。"))
+                    }
+                }
+            }
+            Picker(LK("Music音質"), selection: $musicAudioQuality) {
+                Text(verbatim: L("最高")).tag(0)
+                Text(verbatim: L("256kbps以下")).tag(256)
+                Text(verbatim: L("128kbps以下")).tag(128)
+                Text(verbatim: L("64kbps以下")).tag(64)
+            }
+        }
+    }
+
+    private var musicArtworkSection: some View {
+            Section(LK("Musicアートワーク")) {
+                Picker(LK("Musicアートワーク画質"),
+                       selection: $musicArtworkQuality) {
+                    Text("256px").tag(256)
+                    Text("544px").tag(544)
+                    Text("720px").tag(720)
+                    Text("1080px").tag(1080)
+                }
+                .onChange(of: musicArtworkQuality) { _, _ in
+                    // オフライン曲の保存済みアートワークも
+                    // 新しい設定画質で取り直す
+                    MusicCacheStore.shared.refreshArtworkIfNeeded()
+                }
+                // 横長サムネ等は正方形枠へ中央切り抜きせず、
+                // 再生画面の枠自体を画像の縦横比にする
+                // （表示だけの切り替えでキャッシュは増えない）
+                Toggle(LK("画像比率に合わせる"),
+                       isOn: $musicArtworkMatchAspect)
+            }
+    }
+
+    // MARK: 歌詞
+
+    private var lyricsSection: some View {
+        Section {
+            NavigationLink {
+                LyricsProviderSettingsView()
+            } label: {
+                Text(verbatim: L("歌詞の取得順"))
+            }
+        } header: {
+            infoHeader(L("歌詞"), L("Musicの歌詞をどの提供元から取るかの順番と有効/無効。"))
+        }
+    }
+
+    // MARK: 弾幕
+
+    private var danmakuSection: some View {
+        Section {
+            Toggle(LK("弾幕コメント"), isOn: $danmakuDefault)
+                .onChange(of: danmakuDefault) { _, value in
+                    Settings.danmakuEnabled = value
+                }
+            // コメント／チャットにも効くため、弾幕の
+            // オンオフに関係なく常時出す
+            Toggle(isOn: $imagelessEmojiOn) {
+                HStack(spacing: 2) {
+                    Text(verbatim: L("画像なし絵文字を表示"))
+                    SettingsInfoButton {
+                        settingsInfo = SettingsInfo(
+                            title: L("画像なし絵文字を表示"),
+                            message: L("画像が出せるカスタム絵文字は常時表示します。OFFにすると、ライブチャット／リプレイ／コメント／弾幕で画像が取れず□になる分だけ表示しません。"))
+                    }
+                }
+            }
+            if danmakuDefault {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(verbatim: L("文字サイズ"))
+                        Spacer()
+                        Text("\(Int(danmakuFontSize))")
+                            .foregroundColor(YTColor.secondaryText)
+                    }
+                    // ドラッグ中の刻みごとに保存せず、
+                    // 指を離した時に1回だけ書く
+                    Slider(value: $danmakuFontSize, in: 10...30, step: 1,
+                           onEditingChanged: { editing in
+                               danmakuSliderEditing = editing
+                               if !editing { Settings.danmakuFontSize = danmakuFontSize }
+                           })
+                        .onChange(of: danmakuFontSize) { _, value in
+                            if !danmakuSliderEditing {
+                                Settings.danmakuFontSize = value
+                            }
+                        }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(verbatim: L("表示時間"))
+                        Spacer()
+                        Text(verbatim: Lf("%@秒", "\(danmakuDuration.formatted())"))
+                            .foregroundColor(YTColor.secondaryText)
+                    }
+                    // ドラッグ中の刻みごとに保存せず、
+                    // 指を離した時に1回だけ書く
+                    Slider(value: $danmakuDuration, in: 3...12, step: 0.5,
+                           onEditingChanged: { editing in
+                               danmakuSliderEditing = editing
+                               if !editing { Settings.danmakuDuration = danmakuDuration }
+                           })
+                        .onChange(of: danmakuDuration) { _, value in
+                            if !danmakuSliderEditing {
+                                Settings.danmakuDuration = value
+                            }
+                        }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(verbatim: L("不透明度"))
+                        Spacer()
+                        Text("\(Int((danmakuOpacity * 100).rounded()))%")
+                            .foregroundColor(YTColor.secondaryText)
+                    }
+                    // ドラッグ中の刻みごとに保存せず、
+                    // 指を離した時に1回だけ書く
+                    Slider(value: $danmakuOpacity, in: 0.2...1, step: 0.05,
+                           onEditingChanged: { editing in
+                               danmakuSliderEditing = editing
+                               if !editing { Settings.danmakuOpacity = danmakuOpacity }
+                           })
+                        .onChange(of: danmakuOpacity) { _, value in
+                            if !danmakuSliderEditing {
+                                Settings.danmakuOpacity = value
+                            }
+                        }
+                }
+                Picker(LK("描画fps"), selection: $danmakuFPS) {
+                    Text("30fps").tag(30)
+                    Text("60fps").tag(60)
+                }
+                .onChange(of: danmakuFPS) { _, value in
+                    Settings.danmakuFPS = value
+                }
+                Stepper(LKf("表示行数: %@", "\(danmakuLaneCount)"),
+                        value: $danmakuLaneCount, in: 4...12)
+                    .onChange(of: danmakuLaneCount) { _, value in
+                        Settings.danmakuLaneCount = value
+                    }
+            }
+        } header: {
+            infoHeader(L("弾幕"),
+                       L("表示時間はコメントが画面を横切る時間。60fpsは滑らかだが描画負荷が増える。ライブ／チャットリプレイでも流れ、ライブは一気に流れないよう少しずつ表示する。"))
+        }
+    }
+
+    // MARK: 表示
+
+    // 表示ページは項目が多いため、外観／フィードと起動／
+    // Musicアートワーク／言語／通信に分けて出す
+    // （DeArrow・SponsorBlockは別セクションのまま）
+    private var displaySection: some View {
+        Group {
+            Section(LK("外観")) {
+                Picker(LK("テーマ"), selection: $themeMode) {
+                    Text(verbatim: L("ダーク")).tag("dark")
+                    Text("QLED").tag("qled")
+                    Text(verbatim: L("ライト")).tag("light")
+                    Text(verbatim: L("システム")).tag("system")
+                }
+                Picker(LK("デザイン"), selection: designSelection) {
+                    Text("Liquid Glass").tag("liquid")
+                    Text(verbatim: L("既存")).tag("classic")
+                }
+                if liquidGlass {
+                    Picker(LK("Liquid Glass透明感"),
+                           selection: $liquidGlassTransparency) {
+                        Text(verbatim: L("標準（黒0.3）")).tag("standard")
+                        Text(verbatim: L("黒0.15")).tag("black015")
+                        Text(verbatim: L("黒0.1")).tag("black01")
+                        Text(verbatim: L("tintなし")).tag("none")
+                        Text("clear").tag("clear")
+                    }
+                }
+                HStack {
+                    Text(verbatim: L("左上ロゴ文字"))
+                    Spacer()
+                    TextField("YTLite", text: $logoText)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabled()
+                }
+                Picker(LK("アプリアイコン"), selection: $appIcon) {
+                    Text(verbatim: L("デフォルト")).tag("default")
+                    Text(verbatim: L("赤丸")).tag("circle")
+                }
+                .disabled(!UIApplication.shared.supportsAlternateIcons)
+                .onChange(of: appIcon) { oldValue, value in
+                    let name: String? = value == "circle" ? "AppIconCircle" : nil
+                    // 失敗時の巻き戻しで再発火しても実状態と一致していれば何もしない
+                    guard name != UIApplication.shared.alternateIconName else { return }
+                    UIApplication.shared.setAlternateIconName(name) { error in
+                        DispatchQueue.main.async {
+                            if error != nil {
+                                appIcon = oldValue
+                                appIconError = L("アイコンを変更できませんでした")
+                            } else {
+                                appIconError = nil
+                            }
+                        }
+                    }
+                }
+                if !UIApplication.shared.supportsAlternateIcons {
+                    Text(verbatim: L("この環境ではアイコンを変更できません"))
+                        .font(.caption).foregroundColor(.gray)
+                } else if let appIconError {
+                    Text(appIconError)
+                        .font(.caption).foregroundColor(.gray)
+                }
+            }
+            Section(LK("フィードと起動")) {
+                Picker(LK("フィード密度"), selection: $feedDensity) {
+                    Text(verbatim: L("標準")).tag("standard")
+                    Text(verbatim: L("コンパクト")).tag("compact")
+                }
+                Picker(LK("起動画面"), selection: $startScreen) {
+                    Text("YTLite").tag("ytlite")
+                    Text("Music").tag("music")
+                }
+                Picker(LK("切替アニメーション"),
+                       selection: $modeSwitchAnimation) {
+                    Text(verbatim: L("フェード")).tag("fade")
+                    Text(verbatim: L("円形")).tag("circle")
+                    Text(verbatim: L("なし")).tag("none")
+                }
+            }
+            Section(LK("言語")) {
+                Picker(LK("言語"), selection: $appLanguage) {
+                    Text(verbatim: L("日本語")).tag("ja")
+                    Text("English").tag("en")
+                }
+                Picker(LK("コメント翻訳言語"),
+                       selection: $commentTranslationLanguage) {
+                    Text(verbatim: L("日本語")).tag("ja")
+                    Text(verbatim: L("英語")).tag("en")
+                    Text(verbatim: L("韓国語")).tag("ko")
+                    Text(verbatim: L("中国語（簡体字）")).tag("zh-CN")
+                    Text(verbatim: L("中国語（繁体字）")).tag("zh-TW")
+                    Text(verbatim: L("スペイン語")).tag("es")
+                    Text(verbatim: L("フランス語")).tag("fr")
+                    Text(verbatim: L("ドイツ語")).tag("de")
+                    Text(verbatim: L("ポルトガル語")).tag("pt")
+                    Text(verbatim: L("イタリア語")).tag("it")
+                    Text(verbatim: L("ロシア語")).tag("ru")
+                    Text(verbatim: L("インドネシア語")).tag("id")
+                    Text(verbatim: L("タイ語")).tag("th")
+                    Text(verbatim: L("ベトナム語")).tag("vi")
+                    Text(verbatim: L("ヒンディー語")).tag("hi")
+                    Text(verbatim: L("アラビア語")).tag("ar")
+                }
+                Toggle(LK("事前に翻訳"), isOn: $commentPretranslate)
+            }
+            Section(LK("通信")) {
+                Toggle(LK("サムネ解像度を下げる"), isOn: $dataSaver)
+                    .onChange(of: dataSaver) { _, value in
+                        Settings.dataSaverEnabled = value
+                    }
+            }
+        }
+    }
+
+    // MARK: ショート
+
+    private var shortsSection: some View {
+        Section(LK("ショート")) {
+            Toggle(LK("自動スクロール"), isOn: $shortsAutoScroll)
+                .onChange(of: shortsAutoScroll) { _, value in
+                    Settings.shortsAutoScroll = value
+                }
+            Toggle(LK("ショート先読み抑制"), isOn: $prefetchSuppression)
+                .onChange(of: prefetchSuppression) { _, value in
+                    Settings.prefetchSuppressionEnabled = value
+                }
+            Button(L("視聴済みをリセット")) {
+                SeenShorts.clear()
+                doneMessage = L("視聴済みショートをリセットしました。")
+            }
+            Button(L("興味なしをリセット")) {
+                NotInterestedShorts.clear()
+                doneMessage = L("興味なしショートをリセットしました。")
+            }
+            if let doneMessage {
+                Text(doneMessage)
+                    .font(.caption)
+                    .foregroundColor(.gray)
+            }
+        }
+    }
+
+    // MARK: DeArrow・SponsorBlock
+
+    private var dearrowSponsorSection: some View {
+        Section {
+            Toggle(LK("DeArrowサムネイル"), isOn: $dearrowThumbnail)
+                .onChange(of: dearrowThumbnail) { _, value in
+                    Settings.dearrowThumbnailEnabled = value
+                }
+            Toggle(LK("DeArrowタイトル"), isOn: $dearrowTitle)
+                .onChange(of: dearrowTitle) { _, value in
+                    Settings.dearrowTitleEnabled = value
+                }
+            Toggle("SponsorBlock", isOn: $sponsorBlock)
+                .onChange(of: sponsorBlock) { _, value in
+                    Settings.sponsorBlockEnabled = value
+                }
+            if sponsorBlock {
+              Group {
+                Toggle(LK("スポンサー"), isOn: $sbSponsor)
+                    .onChange(of: sbSponsor) { _, value in
+                        Settings.setSponsorCategory("sponsor", enabled: value)
+                    }
+                Toggle(LK("自己宣伝"), isOn: $sbSelfPromo)
+                    .onChange(of: sbSelfPromo) { _, value in
+                        Settings.setSponsorCategory("selfpromo", enabled: value)
+                    }
+                Toggle(LK("登録・いいね誘導"), isOn: $sbInteraction)
+                    .onChange(of: sbInteraction) { _, value in
+                        Settings.setSponsorCategory("interaction", enabled: value)
+                    }
+                Toggle(LK("イントロ／アウトロ"), isOn: $sbIntroOutro)
+                    .onChange(of: sbIntroOutro) { _, value in
+                        Settings.setSponsorCategory("introOutro", enabled: value)
+                    }
+              }
+              .padding(.leading, 16)
+            }
+        } header: {
+            infoHeader("DeArrow・SponsorBlock", L("釣りサムネ／タイトルの置き換えと、スポンサー区間の自動スキップ。データ提供: DeArrow / SponsorBlock（dearrow.ajay.app / sponsor.ajay.app）、CC BY-NC-SA 4.0（商用利用不可）。"))
+        }
+    }
+
+    // MARK: ダウンロード
+
+    private var downloadSection: some View {
+        Section {
+            Picker(LK("画質"), selection: $downloadQuality) {
+                Text(verbatim: L("高画質")).tag("high")
+                Text(verbatim: L("標準")).tag("standard")
+            }
+            .onChange(of: downloadQuality) { _, value in
+                Settings.downloadQuality = value
+            }
+            Toggle(LK("プレイリスト曲をキャッシュ"),
+                   isOn: $musicCacheEnabled)
+            .onChange(of: musicCacheEnabled) { _, enabled in
+                if enabled {
+                    MusicCacheStore.shared
+                        .refreshArtworkIfNeeded()
+                }
+            }
+        } header: {
+            infoHeader(L("ダウンロード"), L("Musicのプレイリスト（いいねした曲を含む）内の曲は再生した時に音声とアートワーク（設定画質）を保存し、曲行「…」の「キャッシュに追加」ではプレイリスト外の曲も保存して、次回からキャッシュで再生する。上限・容量・削除は設定→ストレージ管理。"))
+        }
+    }
+
+    // MARK: 履歴とプライバシー
+
+    private var historySection: some View {
+        Section {
+            Toggle(LK("ローカル履歴を保存"), isOn: $localHistory)
+                .onChange(of: localHistory) { _, value in
+                    Settings.localHistoryEnabled = value
+                }
+            Toggle(LK("サーバー履歴に記録"), isOn: $serverHistory)
+                .onChange(of: serverHistory) { _, value in
+                    Settings.serverHistoryEnabled = value
+                }
+            Button(L("視聴履歴をクリア"), role: .destructive) {
+                confirmClearHistory = true
+            }
+            Button(L("検索履歴をクリア"), role: .destructive) {
+                Settings.searchHistory = []
+                doneMessage = L("検索履歴をクリアしました。")
+            }
+        } header: {
+            infoHeader(L("履歴とプライバシー"), L("サーバー履歴はデバイスコードログイン時のみ。再生はVISIONOSゲストのままでも、視聴記録を送ってYouTube側の履歴に残す。ローカル履歴をOFFにすると新規視聴はこのアプリに保存されず、日付分けもできない。既存のローカル履歴はクリアするまで残る。Musicの再生はサーバー履歴にもローカル履歴にも送らない。"))
+        }
+    }
+
+    // MARK: その他
+
+    // 設定トップ（最初のページ）に出すストレージ管理への入口
+    private var storageLink: some View {
+        NavigationLink {
+            StorageManagementView()
+        } label: {
+            HStack {
+                Text(verbatim: L("ストレージ管理"))
+                Spacer()
+                Text(storageSizeText)
+                    .foregroundColor(.gray)
+            }
+        }
+        .task {
+            // 実ファイル走査の合計（以前のHTTP＋メモリのみの
+            // 集計はWebKit分等が漏れて過少だった）
+            storageSizeText = Format.fileSize(
+                await StorageScanner.totalSize())
+        }
+    }
+
+    private var diagnosticsSection: some View {
+        // クリア後の再描画を促す
+        let _ = diagRevision
+        return Section {
+            Toggle("Metal HUD", isOn: $metalHUD)
+            // 現在状態（抑制・クールダウン残り等は記録ではなく
+            // 表示時点の値を出す）
+            Text(verbatim: Diag.liveSnapshot())
+                .font(.caption2.monospaced())
+                .foregroundColor(.gray)
+                .textSelection(.enabled)
+            Button(L("診断を全部コピー")) {
+                UIPasteboard.general.string = Diag.allText()
+            }
+            Button(L("診断をtxtでエクスポート")) {
+                let url = FileManager.default
+                    .temporaryDirectory
+                    .appendingPathComponent("ytlite-diag.txt")
+                try? Diag.allText().write(
+                    to: url, atomically: true,
+                    encoding: .utf8)
+                diagExportURL = url
+            }
+            .sheet(isPresented: Binding(
+                get: { diagExportURL != nil },
+                set: { if !$0 { diagExportURL = nil } })) {
+                if let diagExportURL {
+                    ShareLink(item: diagExportURL) {
+                        Text(verbatim: L("共有"))
+                    }
+                    .presentationDetents([.height(160)])
+                }
+            }
+            Button(L("診断をクリア"), role: .destructive) {
+                Diag.clearAll()
+                InnerTubeData.clearDiagLines()
+                playlistDebug = Settings.playlistDebug
+                diagRevision += 1
+            }
+            // 全項目を常に出す。未記録は「未取得」と表示し、
+            // 未実行・対象外・失敗を区別できるようにする。
+            // 各値には記録時刻・版・認証形態が前置されている
+            ForEach(Diag.entries, id: \.key) { entry in
+                Text(verbatim: "\(entry.label): "
+                    + Diag.value(entry.key))
+                    .font(.caption2)
+                    .foregroundColor(.gray)
+                    .textSelection(.enabled)
+            }
+            // プレイリスト取得診断。デバイスコードログインで
+            // 一覧が出ない場合の切り分け用に、ソースごとの
+            // HTTP状態・応答サイズ・拾えた件数・renderer集計を
+            // 出す（タイトル・IDは含めない）
+            Button {
+                playlistDebugLoading = true
+                Task {
+                    _ = await InnerTubeData().myPlaylists(
+                        forceRefresh: true)
+                    playlistDebug = Settings.playlistDebug
+                    playlistDebugLoading = false
+                }
+            } label: {
+                HStack {
+                    Text(verbatim: L("プレイリスト取得診断"))
+                    if playlistDebugLoading {
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(playlistDebugLoading)
+        } header: {
+            infoHeader(L("診断"), L("通信量HUDは指で移動できる。端末全体の通信量のため他アプリ分も混ざるが、加算はアプリ表示中とPiP／バックグラウンド再生中だけ。"))
+        }
+    }
+
+    private var otherSection: some View {
+        Section(LK("その他")) {
+            if let doneMessage {
+                Text(doneMessage)
+                    .font(.caption)
+                    .foregroundColor(.gray)
+            }
+            LabeledContent(LK("バージョン"), value: appVersion)
+            Button {
+                checkForUpdate()
+            } label: {
+                HStack {
+                    Text(verbatim: L("更新を確認"))
+                    Spacer()
+                    if updateChecking {
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(updateChecking)
+            if let updateMessage {
+                Text(verbatim: updateMessage)
+                    .font(.caption)
+                    .foregroundColor(.gray)
+            }
+            if updateAvailable {
+                Button(L("リリースページを開く")) {
+                    if let url = URL(string:
+                        "https://github.com/386612/yt-lite/releases/tag/ytlite-latest") {
+                        openURL(url)
+                    }
+                }
+            }
+            Button {
+                if let url = URL(string:
+                    "https://github.com/386612/yt-lite") {
+                    openURL(url)
+                }
+            } label: {
+                HStack {
+                    Text(verbatim: L("リポジトリ"))
+                    Spacer()
+                    Text(verbatim: "github.com/386612/yt-lite")
+                        .font(.caption)
+                        .foregroundColor(.gray)
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.caption)
+                        .foregroundColor(.gray)
+                }
+            }
+            NavigationLink(L("ライセンス")) { licensePage }
+            Text(verbatim: L("データ取得・再生ともInnerTube（非公式）を使う軽量クライアントです。YouTube / Google とは無関係の非公式アプリです。本体コードはMIT License、第三者データの出典はリポジトリのTHIRD_PARTY_NOTICES.mdを参照。"))
+                .font(.caption)
+                .foregroundColor(.gray)
+        }
+    }
+
+    /// 固定リリースのapps.json（SideStore/AltStoreソースと
+    /// 同じもの）を取り、ビルド番号（CIのrun_number）で
+    /// 現在版と比較する。版形式は0.4.<run_number>なので
+    /// ビルド番号の大小がそのまま新旧になる
+    private func checkForUpdate() {
+        guard !updateChecking else { return }
+        updateChecking = true
+        updateMessage = L("確認中…")
+        updateAvailable = false
+        Task { @MainActor in
+            defer { updateChecking = false }
+            guard let url = URL(string:
+                "https://github.com/386612/yt-lite/releases/download/ytlite-latest/apps.json")
+            else {
+                updateMessage = L("更新を確認できませんでした。")
+                return
+            }
+            var request = AppNetwork.request(url: url)
+            // 固定リリースの上書き公開を古いキャッシュで
+            // 見逃さないよう、毎回取り直す
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.timeoutInterval = 15
+            guard let (data, response) = try? await
+                    AppNetwork.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let json = (try? JSONSerialization
+                    .jsonObject(with: data)) as? [String: Any],
+                  let apps = json["apps"] as? [[String: Any]],
+                  let app = apps.first,
+                  let versions = app["versions"]
+                    as? [[String: Any]],
+                  let latest = versions.first,
+                  let latestVersion = latest["version"] as? String
+            else {
+                updateMessage = L("更新を確認できませんでした。")
+                return
+            }
+            let currentBuild = Int(Bundle.main
+                .infoDictionary?["CFBundleVersion"]
+                as? String ?? "")
+            let latestBuild = Int(latest["buildVersion"]
+                as? String ?? "")
+            let isNewer: Bool
+            if let currentBuild, let latestBuild {
+                isNewer = latestBuild > currentBuild
+            } else {
+                // ビルド番号が読めない場合は版の数値比較
+                let current = (Bundle.main
+                    .infoDictionary?["CFBundleShortVersionString"]
+                    as? String ?? "0")
+                    .split(separator: ".").map { Int($0) ?? 0 }
+                let newest = latestVersion
+                    .split(separator: ".").map { Int($0) ?? 0 }
+                let count = max(current.count, newest.count)
+                let paddedCurrent = current
+                    + Array(repeating: 0,
+                            count: count - current.count)
+                let paddedNewest = newest
+                    + Array(repeating: 0,
+                            count: count - newest.count)
+                isNewer = paddedCurrent
+                    .lexicographicallyPrecedes(paddedNewest)
+            }
+            updateAvailable = isNewer
+            updateMessage = isNewer
+                ? Lf("新しいバージョン %@ があります。",
+                     "\(latestVersion)")
+                : L("最新です。")
+        }
+    }
+
+    private var licensePage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(verbatim: L("本体コード（MIT License）"))
+                    .font(.headline)
+                Text(verbatim: Self.mitLicenseText)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                Text(verbatim: L("第三者データ・出典"))
+                    .font(.headline)
+                Text(verbatim: L("DeArrow / SponsorBlockのデータはCC BY-NC-SA 4.0で、商用利用はできません。歌詞・動画・音楽・サムネイル等の権利は各権利者に帰属します。Music再生画面の「膜」はNCS4JS（androidprod、MIT License）の方式を移植したものです。Flow（GPL-3.0）は方式・定義値の参考のみで、コードは移植していません。YouTube / Googleとは無関係の非公式アプリです。"))
+                    .font(.caption)
+                    .textSelection(.enabled)
+                Button(L("LICENSEをGitHubで開く")) {
+                    if let url = URL(string:
+                        "https://github.com/386612/yt-lite/blob/main/LICENSE") {
+                        openURL(url)
+                    }
+                }
+                Button(L("THIRD_PARTY_NOTICES.mdをGitHubで開く")) {
+                    if let url = URL(string:
+                        "https://github.com/386612/yt-lite/blob/main/THIRD_PARTY_NOTICES.md") {
+                        openURL(url)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+        }
+        .background(YTColor.background)
+        .navigationTitle(LK("ライセンス"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+    }
+
+    private static let mitLicenseText = """
+        MIT License
+
+        Copyright (c) 2026 386612
+
+        Permission is hereby granted, free of charge, to any person obtaining a copy
+        of this software and associated documentation files (the "Software"), to deal
+        in the Software without restriction, including without limitation the rights
+        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+        copies of the Software, and to permit persons to whom the Software is
+        furnished to do so, subject to the following conditions:
+
+        The above copyright notice and this permission notice shall be included in all
+        copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+        SOFTWARE.
+
+        Note: This license covers the source code in this repository only. It does
+        not grant any rights to third-party data or content obtained through the
+        app (for example DeArrow / SponsorBlock data, song lyrics, videos, music,
+        thumbnails, or trademarks). See THIRD_PARTY_NOTICES.md.
+        """
+
+    // MARK: アカウント（Googleログイン、デバイスコード方式）
+
+    private var tokenExpiryText: String {
+        let remaining = Settings.oauthTokenExpiry
+            .timeIntervalSinceNow
+        if remaining <= 0 { return L("期限切れ（次回更新）") }
+        let hours = Int(remaining / 3600)
+        if hours >= 1 { return Lf("あと%@時間", "\(hours)") }
+        return Lf("あと%@分", "\(max(1, Int(remaining / 60)))")
+    }
+
+    @ViewBuilder
+    private var oauthSection: some View {
+        Section(LK("アカウント")) {
+            if oauthLoggedIn {
+                HStack(spacing: 14) {
+                    ZStack {
+                        Circle().fill(YTColor.surface)
+                        CachedImage(url: accountInfo?.avatarURL
+                                        ?? URL(string: Settings.accountAvatarURL),
+                                    maxPixelSize: 168, fadesIn: false)
+                            .scaledToFill()
+                    }
+                    .frame(width: 56, height: 56)
+                    .clipShape(Circle())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: accountInfo?.name ?? L("アカウント"))
+                            .font(.headline)
+                        if let handle = accountInfo?.handle {
+                            Text(verbatim: handle)
+                                .font(.subheadline)
+                                .foregroundColor(.gray)
+                        }
+                        HStack(spacing: 5) {
+                            PulsingDot()
+                            Text(verbatim: L("ログイン済み"))
+                        }
+                        .font(.caption)
+                        .foregroundColor(.green)
+                    }
+                }
+                .padding(.vertical, 4)
+                LabeledContent(LK("ログイン方式"),
+                               value: L("デバイスコード"))
+                LabeledContent(LK("トークン期限"),
+                               value: tokenExpiryText)
+                Button(L("ログアウト"), role: .destructive) {
+                    OAuth.logout()
+                    if !Settings.isLoggedIn {
+                        Settings.accountAvatarURL = ""
+                    }
+                    oauthLoggedIn = false
+                    onChange()
+                }
+            } else if let deviceCode {
+                Text(verbatim: Lf("ブラウザで %@ を開き、下のコードを入力してください。", "\(deviceCode.verificationURL)"))
+                    .font(.caption)
+                    .foregroundColor(.gray)
+                Text(deviceCode.userCode)
+                    .font(.system(size: 34, weight: .bold, design: .monospaced))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .textSelection(.enabled)
+                Button(L("コードをコピー")) {
+                    UIPasteboard.general.string = deviceCode.userCode
+                }
+                Button(L("ブラウザで開く")) {
+                    if let url = URL(string: deviceCode.verificationURL) {
+                        openURL(url)
+                    }
+                }
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(verbatim: L("入力を待っています…"))
+                        .font(.caption)
+                        .foregroundColor(.gray)
+                }
+                Button(L("キャンセル"), role: .destructive) {
+                    loginTask?.cancel()
+                    loginTask = nil
+                    self.deviceCode = nil
+                }
+            } else {
+                Button(L("Googleアカウントでログイン")) {
+                    startDeviceLogin()
+                }
+                Text(verbatim: L("テレビアプリ方式のログインです。表示されたコードを google.com/device で入力してください。"))
+                    .font(.caption)
+                    .foregroundColor(.gray)
+            }
+            if let loginError {
+                Text(loginError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+            }
+        }
+    }
+
+    private func startDeviceLogin() {
+        loginError = nil
+        loginTask = Task {
+            do {
+                let code = try await OAuth.requestDeviceCode()
+                deviceCode = code
+                try await OAuth.pollForToken(code)
+                deviceCode = nil
+                oauthLoggedIn = true
+                onChange()
+            } catch is CancellationError {
+                deviceCode = nil
+            } catch {
+                deviceCode = nil
+                if !Task.isCancelled {
+                    // オフライン時は生のエラー文ではなく
+                    // オフライン表示の文面にする
+                    let urlCode = (error as? URLError)?.code
+                    if Settings.offlineModeEnabled {
+                        loginError = L("オフラインモードです")
+                    } else if urlCode == .notConnectedToInternet
+                        || urlCode == .dataNotAllowed
+                        || urlCode == .internationalRoamingOff
+                        || urlCode == .networkConnectionLost {
+                        loginError = L("オフラインです")
+                    } else {
+                        loginError = (error as? LocalizedError)?
+                            .errorDescription
+                            ?? error.localizedDescription
+                    }
+                }
+            }
+            loginTask = nil
+        }
+    }
+}
+
+
+/// 歌詞提供元の取得順・有効/無効。編集ボタンでドラッグ
+/// 並び替え、トグルで有効/無効。変更は即保存され、
+/// 取得済みの歌詞キャッシュは次に歌詞を開いた時に捨てて
+/// 取り直す（MusicView側で設定の署名を見ている）
+struct LyricsProviderSettingsView: View {
+    @State private var showInfo = false
+    @State private var providers = Settings.lyricsProviderOrder
+    @State private var disabled = Settings.disabledLyricsProviders
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(providers) { provider in
+                    Toggle(isOn: enabledBinding(provider)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(provider.displayName)
+                                .foregroundColor(
+                                    disabled.contains(provider)
+                                        ? .gray : YTColor.primaryText)
+                            Text(provider.detail)
+                                .font(.caption)
+                                .foregroundColor(.gray)
+                        }
+                    }
+                }
+                .onMove { source, destination in
+                    providers.move(fromOffsets: source,
+                                   toOffset: destination)
+                    Settings.lyricsProviderOrder = providers
+                }
+            } header: {
+                HStack(spacing: 2) {
+                    Text(verbatim: L("歌詞の取得順"))
+                    SettingsInfoButton { showInfo = true }
+                }
+            }
+            Section {
+                Button(L("デフォルトに戻す")) {
+                    Settings.resetLyricsProviders()
+                    providers = Settings.lyricsProviderOrder
+                    disabled = Settings.disabledLyricsProviders
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .listRowBackground(YTColor.surface)
+        .background(YTColor.background)
+        .tint(YTColor.blue)
+        .navigationTitle(LK("歌詞の取得順"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(YTColor.background, for: .navigationBar)
+        .sheet(isPresented: $showInfo) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(verbatim: L("歌詞の取得順"))
+                        .font(.headline)
+                        .foregroundColor(YTColor.primaryText)
+                    Spacer()
+                    Button(L("閉じる")) { showInfo = false }
+                        .font(.subheadline.weight(.semibold))
+                }
+                Text(verbatim: L("上から順に取得する。同期歌詞が見つかればプレーン（同期なし）より優先し、同種内では上の提供元を採用する。OFFの提供元は取得しない。"))
+                    .font(.subheadline)
+                    .foregroundColor(YTColor.secondaryText)
+                Spacer()
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .presentationDetents([.medium])
+            .ytSheetBackground()
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                EditButton()
+                    .foregroundColor(YTColor.primaryText)
+            }
+        }
+    }
+
+    private func enabledBinding(
+        _ provider: LyricsProvider) -> Binding<Bool> {
+        Binding(
+            get: { !disabled.contains(provider) },
+            set: { enabled in
+                if enabled {
+                    disabled.remove(provider)
+                } else {
+                    disabled.insert(provider)
+                }
+                Settings.disabledLyricsProviders = disabled
+            })
+    }
+}

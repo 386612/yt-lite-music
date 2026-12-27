@@ -1,0 +1,292 @@
+name: Build YTLite IPA
+# レースrunの識別用。手動実行は race が付かない
+run-name: Build ${{ inputs.runner || 'race-starter' }}${{ inputs.race && ' race' || '' }}
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "ランナー"
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+          - macos-15-intel
+          - macos-26-intel
+        default: macos-15
+      race:
+        description: "4ランナー同時レース分（push時の自動dispatch用）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  # レースrunのdispatchとキャンセルに必要
+  actions: write
+
+# ランナーごとに別グループ。同じランナーの古いrunだけキャンセルする。
+# push時のstarterは別グループにし、dispatchしたレースrunに
+# キャンセルされないようにする
+concurrency:
+  group: build-${{ github.ref }}-${{ github.event_name }}-${{ inputs.runner || 'starter' }}
+  cancel-in-progress: true
+
+jobs:
+  # push時は4ランナーを同時にdispatchしてレースさせる。
+  # ARMが始まってもIntelは止めず、公開後に残りのレースrunを止める
+  starter:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch race runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+        run: |
+          for RUNNER in macos-15 macos-26 macos-15-intel macos-26-intel; do
+            gh workflow run build.yml -R "$REPO" --ref "$REF" \
+              -f runner="$RUNNER" -f race=true
+          done
+
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Liquid Glass（glassEffect）はXcode 26 SDKでビルドした時だけ入る。
+      # ランナーにXcode 26があれば選び、無ければ既定のまま
+      # （その場合は従来表示でビルドが通る）
+      - name: Select Xcode 26 if available
+        run: |
+          XCODE26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$XCODE26" ]; then
+            sudo xcode-select -s "$XCODE26"
+          fi
+          xcodebuild -version
+
+      - name: Cache Homebrew downloads (XcodeGen)
+        if: runner.arch == 'ARM64'
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: ${{ runner.os }}-${{ runner.arch }}-xcodegen-brew-v1
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-xcodegen-brew-
+
+      - name: Install XcodeGen (ARM)
+        if: runner.arch == 'ARM64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install xcodegen
+
+      - name: Install XcodeGen (Intel)
+        if: runner.arch != 'ARM64'
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          echo "/tmp/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Generate project
+        run: xcodegen generate
+
+      # SideStoreはversion（MARKETING_VERSION）しか更新判定に使わないため、
+      # patchにCI実行番号を入れて 0.4.<run_number> 形式にする。
+      # major.minorはproject.ymlのMARKETING_VERSIONから取る
+      # （apps.json生成側も同じ規則で揃える）
+      - name: Build (unsigned)
+        run: |
+          VERSION_BASE=$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\)\..*/\1/p' project.yml | head -n 1)
+          VERSION="${VERSION_BASE:-0.4}.${{ github.run_number }}"
+          echo "version: $VERSION"
+          xcodebuild \
+            -project YTLite.xcodeproj \
+            -scheme YTLite \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build
+
+      - name: Package IPA
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "app: $APP_PATH"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          xcrun strip -x -S Payload/YTLite.app/YTLite
+          zip -qry YTLite.ipa Payload
+          ls -lh YTLite.ipa
+
+      # SideStore/AltStore用ソース（apps.json）もここで生成し、
+      # IPAと一緒に固定リリースへ上書きする。ソースURLは
+      # https://github.com/386612/yt-lite/releases/download/ytlite-latest/apps.json
+      # で、リポジトリへコミットしなくても毎ビルド最新になる
+      - name: Publish to fixed release (overwrite)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ github.event.head_commit.message }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -z "$NOTES" ]; then
+            NOTES=$(gh api "repos/$REPO/commits/$SHA" --jq .commit.message)
+          fi
+          # 前回成功ビルド以降のコミット説明を全部集める。
+          # 失敗ビルド分の変更も今回のソースに入っているため、
+          # 先頭コミットだけだと説明から漏れる。
+          # push時のstarterはビルド失敗でも成功扱いになるため、
+          # レースrun（workflow_dispatch）の成功だけを見る
+          PREV_SHA=$(gh api "repos/$REPO/actions/workflows/build.yml/runs?status=success&event=workflow_dispatch&per_page=30" \
+            --jq "[.workflow_runs[] | select(.head_sha != \"$SHA\")] | first | .head_sha // empty" \
+            2>/dev/null || true)
+          if [ -n "$PREV_SHA" ]; then
+            RANGE_NOTES=$(gh api "repos/$REPO/compare/$PREV_SHA...$SHA" \
+              --jq '[.commits[].commit.message] | join("\n\n")' \
+              2>/dev/null || true)
+            if [ -n "$RANGE_NOTES" ]; then
+              NOTES="$RANGE_NOTES"
+            fi
+          fi
+          export NOTES
+          python3 - <<'PY'
+          import json, os, re
+          from datetime import datetime, timezone
+
+          repo = os.environ["REPO"]
+          notes = os.environ.get("NOTES", "").strip()
+          date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          size = os.path.getsize("YTLite.ipa")
+          download_url = f"https://github.com/{repo}/releases/download/ytlite-latest/YTLite.ipa"
+          source_url = f"https://github.com/{repo}/releases/download/ytlite-latest/apps.json"
+
+          # バージョンはビルド時のMARKETING_VERSION上書きと同じ
+          # 0.4.<run_number> 形式にする（SideStoreがversionしか
+          # 更新判定に使わないため）。major.minorはproject.ymlから取る
+          version = f"0.4.{os.environ['RUN_NUMBER']}"
+          try:
+              with open("project.yml", encoding="utf-8") as f:
+                  m = re.search(r'MARKETING_VERSION:\s*"?(\d+)\.(\d+)', f.read())
+                  if m:
+                      version = f"{m.group(1)}.{m.group(2)}.{os.environ['RUN_NUMBER']}"
+          except OSError:
+              pass
+
+          # リポジトリのapps.jsonを雛形にし、無ければ最小構成から作る
+          try:
+              with open("apps.json", encoding="utf-8") as f:
+                  data = json.load(f)
+          except (OSError, ValueError):
+              data = {
+                  "name": "YTLite",
+                  "identifier": "com.386612.ytlite.source",
+                  "apps": [{
+                      "name": "YTLite",
+                      "bundleIdentifier": "com.386612.ytlite",
+                      "developerName": "386612",
+                      "subtitle": "軽量なYouTube / YouTube Musicクライアント",
+                      "iconURL": f"https://raw.githubusercontent.com/{repo}/main/YTLite/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+                      "tintColor": "#FD0132",
+                      "category": "entertainment",
+                      "beta": True,
+                      "versions": [{}],
+                      "appPermissions": {
+                          "entitlements": ["com.apple.developer.siri"],
+                          "privacy": {
+                              "NSMicrophoneUsageDescription": "音声検索にマイクを使用します。",
+                              "NSSiriUsageDescription": "SiriからMusicの再生操作に使用します。",
+                              "NSSpeechRecognitionUsageDescription": "音声検索の文字起こしに使用します。",
+                          },
+                      },
+                  }],
+                  "news": [],
+              }
+
+          data["sourceURL"] = source_url
+          app = data["apps"][0]
+          if not app.get("versions"):
+              app["versions"] = [{}]
+          latest = app["versions"][0]
+          latest.update({
+              "version": version,
+              "buildVersion": os.environ["RUN_NUMBER"],
+              "date": date,
+              "localizedDescription": notes,
+              "downloadURL": download_url,
+              "size": size,
+              "minOSVersion": "18.0",
+          })
+          # 旧AltStore形式の併記フィールドも揃える
+          app.update({
+              "version": version,
+              "versionDate": date,
+              "versionDescription": notes,
+              "downloadURL": download_url,
+              "size": size,
+          })
+
+          with open("apps.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          print(f"apps.json: version={version} build={os.environ['RUN_NUMBER']} size={size} date={date}")
+          PY
+          TAG="ytlite-latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "YTLite #${{ github.run_number }}" --notes "$NOTES" --prerelease
+          else
+            gh release create "$TAG" --title "YTLite #${{ github.run_number }}" --notes "$NOTES" --prerelease --target "${{ github.sha }}"
+          fi
+          # レース相手も同時に公開しに来ると、--clobberの
+          # 削除とアップロードが交錯してIPAだけ消えた状態に
+          # なり得る（実際にapps.jsonだけ残った）。公開前に
+          # 残りのレースrunを止めてから上げる
+          if [ "${{ inputs.race }}" = "true" ]; then
+            gh api "repos/$REPO/actions/workflows/build.yml/runs?head_sha=$SHA&event=workflow_dispatch&per_page=30" \
+              --jq ".workflow_runs[] | select(.id != ${{ github.run_id }}) | select(.status == \"queued\" or .status == \"in_progress\") | select(.name | endswith(\" race\")) | .id" \
+            | while read -r ID; do
+                echo "cancelling race run $ID before publish"
+                gh api -X POST "repos/$REPO/actions/runs/$ID/cancel" || true
+              done
+            sleep 5
+          fi
+          gh release upload "$TAG" YTLite.ipa apps.json --clobber
+          # IPAが実際に付いたか確認し、無ければ一度だけ上げ直す
+          if ! gh release view "$TAG" --json assets \
+              --jq '.assets[].name' | grep -qx 'YTLite.ipa'; then
+            echo "YTLite.ipa missing after upload, retrying"
+            gh release upload "$TAG" YTLite.ipa --clobber
+          fi
+
+      # 公開後に残りのレースrunを止める
+      - name: Cancel remaining race runs
+        if: inputs.race
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          gh api "repos/$REPO/actions/workflows/build.yml/runs?head_sha=$SHA&event=workflow_dispatch&per_page=30" \
+            --jq ".workflow_runs[] | select(.id != $RUN_ID) | select(.status == \"queued\" or .status == \"in_progress\") | select(.name | endswith(\" race\")) | .id" \
+          | while read -r ID; do
+              echo "cancelling race run $ID"
+              gh api -X POST "repos/$REPO/actions/runs/$ID/cancel" || true
+            done
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YTLite-ipa
+          path: YTLite.ipa
+
