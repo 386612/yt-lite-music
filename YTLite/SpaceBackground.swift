@@ -46,6 +46,28 @@ final class SpaceSceneState {
     private var bassAverage: Float = 0
     private var beatGlow: Float = 0
     private var lastBeatAt: CFTimeInterval = 0
+    /// 太陽系シミュレーションのカメラ位置（AU）と
+    /// ズーム（対数）。背景の視差に使う。シミュレーション
+    /// 以外の画面（パネル・再生画面）でも最後の値を
+    /// 保持し、同じ宇宙が続いて見えるようにする
+    private var cameraOffset = SIMD2<Float>(0, 0)
+    private var cameraZoomLog: Float = 0
+    private var lastCameraChangeAt: CFTimeInterval = 0
+
+    /// カメラ位置を反映する。値が動いている間は
+    /// 無音時30fps間引きの対象から外す（飛行・ピンチ中
+    /// に背景だけ半分のフレームレートにならないように）
+    func setCamera(offsetAU: CGPoint, zoom: Double) {
+        let offset = SIMD2<Float>(Float(offsetAU.x),
+                                  Float(offsetAU.y))
+        let zoomLog = Float(log(max(zoom, 0.01)))
+        if simd_distance(offset, cameraOffset) > 0.0005
+            || abs(zoomLog - cameraZoomLog) > 0.0005 {
+            cameraOffset = offset
+            cameraZoomLog = zoomLog
+            lastCameraChangeAt = CACurrentMediaTime()
+        }
+    }
 
     private struct Meteor {
         var position: SIMD2<Float>
@@ -139,6 +161,9 @@ final class SpaceSceneState {
         var colorC: SIMD3<Float>
         /// 流れ星（位置xy・速度方向xyを詰めたもの、最大4）
         var meteors: [SIMD4<Float>]
+        /// カメラ位置（AU）とズーム対数（背景視差用）
+        var cameraOffset: SIMD2<Float>
+        var cameraZoomLog: Float
     }
 
     /// 1フレーム分の状態を進めて返す。同じ時刻で複数回
@@ -232,14 +257,17 @@ final class SpaceSceneState {
         return Frame(time: elapsed, bass: bassSmooth,
                      treble: trebleSmooth, beat: beatGlow,
                      colorA: displayedA, colorB: displayedB,
-                     colorC: displayedC, meteors: packed)
+                     colorC: displayedC, meteors: packed,
+                     cameraOffset: cameraOffset,
+                     cameraZoomLog: cameraZoomLog)
     }
 
     /// 音反応・流れ星・色遷移が落ち着いているか。
     /// 落ち着いている間は星の瞬きと星雲の漂いだけなので、
     /// 描画側で30fpsへ間引いてよい（見た目は変わらない）
     var isIdle: Bool {
-        bassSmooth < 0.015 && trebleSmooth < 0.015
+        CACurrentMediaTime() - lastCameraChangeAt > 0.12
+            && bassSmooth < 0.015 && trebleSmooth < 0.015
             && beatGlow < 0.01 && meteors.isEmpty
             && simd_distance(displayedA, targetA) < 0.01
             && simd_distance(displayedB, targetB) < 0.01
@@ -398,7 +426,8 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
     /// アライメントずれを避ける
     private struct Uniforms {
         var params0: SIMD4<Float>  // 解像度xy, 時間, 低音
-        var params1: SIMD4<Float>  // 高音, ビート, 予備, 予備
+        var params1: SIMD4<Float>  // 高音, ビート, カメラxy(AU)
+        var params2: SIMD4<Float>  // ズーム対数, 予備, 予備, 予備
         var colorA: SIMD4<Float>
         var colorB: SIMD4<Float>
         var colorC: SIMD4<Float>
@@ -437,7 +466,10 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
             params0: SIMD4(Float(view.drawableSize.width),
                            Float(view.drawableSize.height),
                            frame.time, frame.bass),
-            params1: SIMD4(frame.treble, frame.beat, 0, 0),
+            params1: SIMD4(frame.treble, frame.beat,
+                           frame.cameraOffset.x,
+                           frame.cameraOffset.y),
+            params2: SIMD4(frame.cameraZoomLog, 0, 0, 0),
             colorA: SIMD4(frame.colorA, 1),
             colorB: SIMD4(frame.colorB, 1),
             colorC: SIMD4(frame.colorC, 1),
@@ -463,7 +495,8 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
 
     struct SpaceUniforms {
         float4 params0; // 解像度xy, 時間, 低音
-        float4 params1; // 高音, ビート, 予備, 予備
+        float4 params1; // 高音, ビート, カメラxy(AU)
+        float4 params2; // ズーム対数, 予備, 予備, 予備
         float4 colorA;
         float4 colorB;
         float4 colorC;
@@ -613,13 +646,19 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
         float bass = u.params0.w;
         float treble = u.params1.x;
         float beat = u.params1.y;
+        float2 camera = u.params1.zw;
+        float zoomLog = u.params2.x;
         float aspect = resolution.x / max(resolution.y, 1.0);
         float2 uv = in.uv;
         // yは上向き正のアスペクト補正座標（中心原点）
         float2 p = float2((uv.x - 0.5) * aspect, 0.5 - uv.y);
 
-        // 低音で星雲がわずかに膨らむ
-        float2 nebulaP = p * (1.55 - bass * 0.10);
+        // 低音で星雲がわずかに膨らむ。カメラ移動では
+        // 星雲は遠景として僅かにだけずれ、ズームでも
+        // ほとんど拡大しない（無限遠の背景のため）
+        float2 nebulaP = p * (1.55 - bass * 0.10)
+            * exp(zoomLog * 0.05)
+            + float2(camera.x, -camera.y) * 0.012;
         float drift = time * 0.008;
         float2 warp = float2(
             fbm(nebulaP + float2(drift, 0.0), 3),
@@ -667,13 +706,23 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
         float2 flow = float2(time * 0.004, -time * 0.0016);
         float starShade = 1.0 - dustShade * 0.75;
         float3 stars = float3(0.0);
-        stars += starLayer(p + flow * 0.4, 26.0, time,
+        // 奥行き3層の視差。手前の層ほどカメラ移動で
+        // 大きくずれ、ズームでも広がる。カメラyは
+        // 軌道面の傾き（縦圧縮）に合わせて弱める
+        float2 camShift = float2(camera.x, -camera.y * 0.62);
+        stars += starLayer(p * exp(zoomLog * 0.05)
+                           + flow * 0.4 + camShift * 0.020,
+                           26.0, time,
                            treble, 3.1, false,
                            0.38 + band * 0.62) * 0.50;
-        stars += starLayer(p + flow * 0.8, 15.0, time,
+        stars += starLayer(p * exp(zoomLog * 0.09)
+                           + flow * 0.8 + camShift * 0.045,
+                           15.0, time,
                            treble, 7.7, false,
                            0.55 + band * 0.45) * 0.80;
-        stars += starLayer(p + flow * 1.5, 8.0, time,
+        stars += starLayer(p * exp(zoomLog * 0.14)
+                           + flow * 1.5 + camShift * 0.085,
+                           8.0, time,
                            treble, 13.3, true,
                            0.80 + band * 0.20) * 1.15;
         color += stars * starShade;
