@@ -125,10 +125,6 @@ enum Settings {
         get { diagBody(Diag.playback) }
         set { setDiagBody(Diag.playback, newValue) }
     }
-    static var homeDebug: String {
-        get { diagBody(Diag.home) }
-        set { setDiagBody(Diag.home, newValue) }
-    }
 
     /// プレイリスト取得診断（ソースごとのHTTP状態・応答サイズ・
     /// 拾えた件数・renderer集計。タイトルやIDは含めない）
@@ -308,21 +304,6 @@ enum Settings {
         }
     }
 
-    private static let searchHistoryKey = "ytlite.searchHistory"
-
-    /// 検索履歴（新しい順、最大20件）
-    static var searchHistory: [String] {
-        get { UserDefaults.standard.stringArray(forKey: searchHistoryKey) ?? [] }
-        set { UserDefaults.standard.set(Array(newValue.prefix(20)), forKey: searchHistoryKey) }
-    }
-
-    static func addSearchHistory(_ query: String) {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
-        var history = searchHistory.filter { $0 != trimmed }
-        history.insert(trimmed, at: 0)
-        searchHistory = history
-    }
 
     /// テーマ（"system" / "light" / "dark"、デフォルトはダーク＝公式寄せ）
     static let themeModeKey = "ytlite.themeMode"
@@ -349,27 +330,7 @@ enum Settings {
                 name: .ytOfflineModeChanged, object: nil)
         }
     }
-    /// ライブチャット更新間隔（0=サーバー指定、他は秒）
-    static let liveChatIntervalKey = "ytlite.liveChatInterval"
-    /// 画像なし絵文字表示（デフォルトON）。画像が出せる
-    /// カスタム絵文字は常時表示し、OFFの間はライブ
-    /// チャット／リプレイ／コメント／弾幕で画像が
-    /// 取れず□になる分だけ出さない
     static let imagelessEmojiKey = "ytlite.customEmoji"
-    /// ミニプレーヤー遷移アニメーション（デフォルトON）。
-    /// OFFでは位置・大きさを補間せず、Musicプレーヤーの
-    /// 進捗と同じく不透明度だけのフェードで切り替える
-    /// （遷移中の描画が減る分軽い）
-    static let miniTransitionAnimationKey =
-        "ytlite.miniTransitionAnimation"
-    static var miniTransitionAnimationEnabled: Bool {
-        UserDefaults.standard.object(
-            forKey: miniTransitionAnimationKey) == nil
-            || UserDefaults.standard.bool(
-                forKey: miniTransitionAnimationKey)
-    }
-    static let tapDelayKey = "ytlite.tapDelay"
-    static let skipDurationKey = "ytlite.skipDuration"
     static let skipDelayKey = "ytlite.skipDelay"
     static let skipSpacingKey = "ytlite.skipSpacing"
     static let skipMoveDelayKey = "ytlite.skipMoveDelay"
@@ -441,46 +402,8 @@ enum Settings {
     static let officialTabInactiveIconOpacityKey =
         "ytlite.officialTab.inactiveIconOpacity"
 
-    // MARK: マイページグラデーション実験設定（設定→その他→実験）
-
-    /// マイページ上部の放射グラデーション。公式風タブバーと
-    /// 同じくAppStorageで直接監視し、変更を即時反映する。
-    /// 初期値は実験設定追加時点の見た目と一致させる
-    static let myPageGradientDarkCenterKey =
-        "ytlite.myPageGradient.darkCenter"
-    static let myPageGradientDarkMiddleKey =
-        "ytlite.myPageGradient.darkMiddle"
-    static let myPageGradientDarkOuterKey =
-        "ytlite.myPageGradient.darkOuter"
-    static let myPageGradientLightCenterKey =
-        "ytlite.myPageGradient.lightCenter"
-    static let myPageGradientLightMiddleKey =
-        "ytlite.myPageGradient.lightMiddle"
-    static let myPageGradientLightOuterKey =
-        "ytlite.myPageGradient.lightOuter"
-    static let myPageGradientMiddleLocationKey =
-        "ytlite.myPageGradient.middleLocation"
-    static let myPageGradientOuterLocationKey =
-        "ytlite.myPageGradient.outerLocation"
-    static let myPageGradientRadiusKey =
-        "ytlite.myPageGradient.radius"
-    static let myPageGradientHeightKey =
-        "ytlite.myPageGradient.height"
-    static let myPageGradientTopOverflowKey =
-        "ytlite.myPageGradient.topOverflow"
-    static let myPageGradientCenterXKey =
-        "ytlite.myPageGradient.centerX"
-    static let myPageGradientCenterYKey =
-        "ytlite.myPageGradient.centerY"
-    static let myPageGradientSaturationKey =
-        "ytlite.myPageGradient.saturation"
 
     private static let historyPausedKey = "ytlite.historyPaused"
-    private static let hiddenHistoryKey = "ytlite.hiddenHistoryIDs"
-
-    /// 旧「視聴履歴を記録」親トグル（OFF＝一時停止）の移行。
-    /// 親がOFFだった端末では、個別トグルを両方OFFにして
-    /// 実効状態を保ったまま親キーを消す
     private static func migrateHistoryPausedIfNeeded() {
         guard UserDefaults.standard.bool(forKey: historyPausedKey)
         else { return }
@@ -489,22 +412,6 @@ enum Settings {
         UserDefaults.standard.removeObject(forKey: historyPausedKey)
     }
 
-    /// ローカル視聴履歴の保存（デフォルトON）。OFFでも
-    /// サーバー履歴への記録は止まらないため、サーバー履歴
-    /// だけを使う場合はこちらをOFFにする。既存のローカル
-    /// 履歴は消えず、新規視聴の保存だけ止まる
-    static var localHistoryEnabled: Bool {
-        get {
-            migrateHistoryPausedIfNeeded()
-            return UserDefaults.standard
-                .object(forKey: "ytlite.localHistory") == nil
-                || UserDefaults.standard.bool(forKey: "ytlite.localHistory")
-        }
-        set {
-            migrateHistoryPausedIfNeeded()
-            UserDefaults.standard.set(newValue, forKey: "ytlite.localHistory")
-        }
-    }
 
     /// サーバー履歴への記録（デフォルトON）。再生自体はVISIONOS
     /// ゲストのままで、視聴記録（videostats）だけTV＋OAuth
@@ -523,117 +430,6 @@ enum Settings {
         }
     }
 
-    /// ローカルで非表示にした履歴動画ID
-    static var hiddenHistoryIDs: [String] {
-        get { UserDefaults.standard.stringArray(forKey: hiddenHistoryKey) ?? [] }
-        set { UserDefaults.standard.set(Array(newValue.suffix(500)), forKey: hiddenHistoryKey) }
-    }
-
-    /// 一括非表示。1件ずつだとUserDefaultsの読み書きと
-    /// contains走査が件数の二乗になるため、読み書きは1回だけ
-    static func hideHistoryItems(_ videoIDs: [String]) {
-        var current = hiddenHistoryIDs
-        var known = Set(current)
-        var changed = false
-        for videoID in videoIDs where known.insert(videoID).inserted {
-            current.append(videoID)
-            changed = true
-        }
-        if changed { hiddenHistoryIDs = current }
-    }
-
-    private static let danmakuKey = "ytlite.danmakuEnabled"
-    static let danmakuFontSizeKey = "ytlite.danmakuFontSize"
-    static let danmakuDurationKey = "ytlite.danmakuDuration"
-    static let danmakuOpacityKey = "ytlite.danmakuOpacity"
-    static let danmakuFPSKey = "ytlite.danmakuFPS"
-    static let danmakuLaneCountKey = "ytlite.danmakuLaneCount"
-
-    /// 弾幕オーバーレイのON/OFF（デフォルトOFF）
-    static var danmakuEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: danmakuKey) }
-        set { UserDefaults.standard.set(newValue, forKey: danmakuKey) }
-    }
-
-    /// 弾幕の文字サイズ（pt、デフォルト15）
-    static var danmakuFontSize: Double {
-        get {
-            let value = UserDefaults.standard.double(forKey: danmakuFontSizeKey)
-            return value > 0 ? min(max(value, 10), 30) : 15
-        }
-        set {
-            UserDefaults.standard.set(min(max(newValue, 10), 30),
-                                      forKey: danmakuFontSizeKey)
-        }
-    }
-
-    /// 弾幕が画面を横切る時間（秒、デフォルト6）
-    static var danmakuDuration: Double {
-        get {
-            let value = UserDefaults.standard.double(forKey: danmakuDurationKey)
-            return value > 0 ? min(max(value, 3), 12) : 6
-        }
-        set {
-            UserDefaults.standard.set(min(max(newValue, 3), 12),
-                                      forKey: danmakuDurationKey)
-        }
-    }
-
-    /// 弾幕の不透明度（0.2...1.0、デフォルト1.0）
-    static var danmakuOpacity: Double {
-        get {
-            let value = UserDefaults.standard.double(forKey: danmakuOpacityKey)
-            return value > 0 ? min(max(value, 0.2), 1) : 1
-        }
-        set {
-            UserDefaults.standard.set(min(max(newValue, 0.2), 1),
-                                      forKey: danmakuOpacityKey)
-        }
-    }
-
-    /// 弾幕の描画fps（30または60、デフォルト30）
-    static var danmakuFPS: Int {
-        get {
-            UserDefaults.standard.integer(forKey: danmakuFPSKey) == 60 ? 60 : 30
-        }
-        set {
-            UserDefaults.standard.set(newValue == 60 ? 60 : 30,
-                                      forKey: danmakuFPSKey)
-        }
-    }
-
-    /// 弾幕の表示行数（デフォルト8）
-    static var danmakuLaneCount: Int {
-        get {
-            let value = UserDefaults.standard.integer(forKey: danmakuLaneCountKey)
-            return value > 0 ? min(max(value, 4), 12) : 8
-        }
-        set {
-            UserDefaults.standard.set(min(max(newValue, 4), 12),
-                                      forKey: danmakuLaneCountKey)
-        }
-    }
-
-    // MARK: DeArrow（釣りサムネ／タイトル置き換え、デフォルトON）
-
-    private static let dearrowThumbnailKey = "ytlite.dearrowThumbnail"
-    private static let dearrowTitleKey = "ytlite.dearrowTitle"
-
-    static var dearrowThumbnailEnabled: Bool {
-        get {
-            UserDefaults.standard.object(forKey: dearrowThumbnailKey) == nil
-                || UserDefaults.standard.bool(forKey: dearrowThumbnailKey)
-        }
-        set { UserDefaults.standard.set(newValue, forKey: dearrowThumbnailKey) }
-    }
-
-    static var dearrowTitleEnabled: Bool {
-        get {
-            UserDefaults.standard.object(forKey: dearrowTitleKey) == nil
-                || UserDefaults.standard.bool(forKey: dearrowTitleKey)
-        }
-        set { UserDefaults.standard.set(newValue, forKey: dearrowTitleKey) }
-    }
 
     // MARK: 再生
 
@@ -711,41 +507,9 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "ytlite.mixWithOthers") }
     }
 
-    /// ホームに戻った時の自動PiP（デフォルトON）
-    static var autoPiP: Bool {
-        get {
-            UserDefaults.standard.object(forKey: "ytlite.autoPiP") == nil
-                || UserDefaults.standard.bool(forKey: "ytlite.autoPiP")
-        }
-        set {
-            let changed = autoPiP != newValue
-            UserDefaults.standard.set(newValue, forKey: "ytlite.autoPiP")
-            // OFFではPiPコントローラ自体を破棄し、
-            // ONでは保持中のレイヤーから作り直す
-            if changed {
-                NotificationCenter.default.post(
-                    name: .ytPiPSettingChanged, object: nil)
-            }
-        }
-    }
-
-    /// 字幕をデフォルトで表示（日本語優先）
-    static var captionsDefault: Bool {
-        get { UserDefaults.standard.bool(forKey: "ytlite.captionsDefault") }
-        set { UserDefaults.standard.set(newValue, forKey: "ytlite.captionsDefault") }
-    }
 
     // MARK: 表示
 
-    /// フィード表示密度（"standard" / "compact"）
-    static let feedDensityKey = "ytlite.feedDensity"
-
-    /// 起動時に開く画面（"ytlite" / "music"、デフォルトYTLite）
-    static let startScreenKey = "ytlite.startScreen"
-
-    /// Musicの初期タブをライブラリにするか（デフォルトOFF）。
-    /// ONの間は次回起動時のMusic初期タブがライブラリになり、
-    /// ホームの取得はホームタブを開くまで行わない
     static let initialMusicTabIsLibraryKey =
         "ytlite.initialMusicTabIsLibrary"
 
@@ -754,11 +518,6 @@ enum Settings {
             forKey: initialMusicTabIsLibraryKey)
     }
 
-    /// Music⇔YTLite切替アニメーション
-    /// （"fade" / "slide" / "circle" / "none"、デフォルトfade）
-    static let modeSwitchAnimationKey = "ytlite.modeSwitchAnimation"
-
-    /// Musicタブ背景に再生中アートワークのぼかしを使う
     static let musicAmbientBackgroundKey =
         "ytlite.musicAmbientBackground"
 
@@ -787,21 +546,6 @@ enum Settings {
     /// 取得は開いた時だけで、OFFではボタン自体を出さない
     static let musicCommentsKey = "ytlite.musicComments"
 
-    /// 左上ロゴ文字（設定→表示→外観。空・空白だけなら
-    /// 既定のYTLiteを表示する）
-    static let logoTextKey = "ytlite.logoText"
-
-    /// 左上に表示するロゴ文字
-    static func logoText(_ stored: String) -> String {
-        let trimmed = stored.trimmingCharacters(
-            in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "YTLite" : trimmed
-    }
-
-    /// 起動時にMusic画面を開くか
-    static var startScreenIsMusic: Bool {
-        UserDefaults.standard.string(forKey: startScreenKey) == "music"
-    }
 
     /// Music再生画面のアートワーク画質（長辺px。
     /// 256 / 544 / 720 / 1080、デフォルト720）
@@ -922,77 +666,13 @@ enum Settings {
         "pt", "it", "ru", "id", "th", "vi", "hi", "ar",
     ]
 
-    /// 通信量節約（デフォルトOFF）。ONでサムネイルをmaxresdefault
-    /// (1280x720)ではなくhqdefault(480x360)で取得し、DeArrow取得と
-    /// アバター先読みを止める。画質は落ちるが通信量はおおむね半分以下
+    /// 通信量節約（デフォルトOFF）。ONでサムネイルを
+    /// 低解像度で取得し、アバター先読みを止める
     static var dataSaverEnabled: Bool {
         get { UserDefaults.standard.bool(forKey: "ytlite.dataSaver") }
         set { UserDefaults.standard.set(newValue, forKey: "ytlite.dataSaver") }
     }
 
-    // MARK: SponsorBlock（スポンサー区間の自動スキップ、デフォルトON）
-
-    static var sponsorBlockEnabled: Bool {
-        get {
-            UserDefaults.standard.object(forKey: "ytlite.sponsorBlock") == nil
-                || UserDefaults.standard.bool(forKey: "ytlite.sponsorBlock")
-        }
-        set { UserDefaults.standard.set(newValue, forKey: "ytlite.sponsorBlock") }
-    }
-
-    // MARK: Return YouTube Dislike（低評価数表示、デフォルトON）
-
-    static var returnDislikeEnabled: Bool {
-        get {
-            UserDefaults.standard.object(
-                forKey: "ytlite.returnDislike") == nil
-                || UserDefaults.standard.bool(
-                    forKey: "ytlite.returnDislike")
-        }
-        set {
-            UserDefaults.standard.set(
-                newValue, forKey: "ytlite.returnDislike")
-        }
-    }
-
-    /// スキップ対象カテゴリ（SponsorBlockのカテゴリ名）
-    static var sponsorBlockCategories: [String] {
-        var categories: [String] = []
-        if sponsorCategoryEnabled("sponsor") { categories.append("sponsor") }
-        if sponsorCategoryEnabled("selfpromo") { categories.append("selfpromo") }
-        if sponsorCategoryEnabled("interaction") { categories.append("interaction") }
-        if sponsorCategoryEnabled("introOutro") {
-            categories.append(contentsOf: ["intro", "outro"])
-        }
-        return categories
-    }
-
-    static func sponsorCategoryEnabled(_ name: String) -> Bool {
-        let key = "ytlite.sponsorCategory.\(name)"
-        return UserDefaults.standard.object(forKey: key) == nil
-            || UserDefaults.standard.bool(forKey: key)
-    }
-
-    static func setSponsorCategory(_ name: String, enabled: Bool) {
-        UserDefaults.standard.set(enabled,
-                                  forKey: "ytlite.sponsorCategory.\(name)")
-    }
-
-    // MARK: ショート
-
-    /// ショート終了時に次へ自動スクロール（デフォルトOFF＝ループ）
-    static var shortsAutoScroll: Bool {
-        get { UserDefaults.standard.bool(forKey: "ytlite.shortsAutoScroll") }
-        set { UserDefaults.standard.set(newValue, forKey: "ytlite.shortsAutoScroll") }
-    }
-
-    // MARK: ダウンロード
-
-    /// ダウンロード画質（"high"=720p優先 / "standard"=360p優先）
-    static var downloadQuality: String {
-        get { UserDefaults.standard.string(forKey: "ytlite.downloadQuality") ?? "high" }
-        set { UserDefaults.standard.set(newValue, forKey: "ytlite.downloadQuality") }
-    }
 
     // MARK: Music音質
 
@@ -1372,307 +1052,3 @@ struct AccountInfo: Hashable {
 }
 
 /// NavigationStack の遷移先（動画ページは PlaybackSession 経由で全面表示）
-enum Route: Hashable {
-    case channel(String) // channelID
-    /// removable=自分の再生リスト（後で見る等）でスワイプ削除可
-    case playlist(id: String, title: String, removable: Bool)
-    case history
-    case downloads
-    case subscribedChannels
-}
-
-
-/// 動画チャプター（概要欄タイムスタンプから生成）
-struct Chapter: Identifiable, Hashable {
-    var start: Double
-    var title: String
-    var id: Double { start }
-
-    /// 概要欄テキストから「0:00 タイトル」形式を抽出（公式と同じく2件以上で有効）。
-    /// 区切りは空白・タブのどちらでもよく、「0:00 - タイトル」の
-    /// ハイフン区切りも受ける。秒（3区分では分も）が60以上の
-    /// 表記と、開始時刻が重複する行（先勝ち）は除く
-    static func parse(from description: String) -> [Chapter] {
-        var chapters: [Chapter] = []
-        var seenStarts = Set<Int>()
-        for line in description.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let parts = trimmed.split(
-                maxSplits: 1, omittingEmptySubsequences: true,
-                whereSeparator: { $0 == " " || $0 == "\t" })
-            guard parts.count == 2 else { continue }
-            let stamp = String(parts[0]).trimmingCharacters(
-                in: CharacterSet(charactersIn: "()[]"))
-            let segments = stamp.split(
-                separator: ":", omittingEmptySubsequences: false)
-            guard segments.count == 2 || segments.count == 3,
-                  segments.allSatisfy({
-                      !$0.isEmpty && $0.count <= 6
-                          && $0.allSatisfy(\.isNumber)
-                  }) else { continue }
-            let values = segments.compactMap { Int($0) }
-            guard values.count == segments.count,
-                  // 秒は60未満。時:分:秒では分も60未満
-                  // （90:00のような分だけの表記は先頭なので可）
-                  values[values.count - 1] < 60,
-                  values.count == 2 || values[1] < 60
-            else { continue }
-            let seconds = values.reduce(0) { $0 * 60 + $1 }
-            var title = String(parts[1])
-                .trimmingCharacters(in: .whitespaces)
-            // 「0:00 - タイトル」の区切りハイフンを外す
-            // （「-5℃」のような題名先頭の符号は残す）
-            if let first = title.first,
-               "-–—".contains(first),
-               title.dropFirst().first?.isWhitespace == true {
-                title = String(title.dropFirst())
-                    .trimmingCharacters(in: .whitespaces)
-            }
-            guard !title.isEmpty,
-                  seenStarts.insert(seconds).inserted
-            else { continue }
-            chapters.append(Chapter(start: Double(seconds), title: title))
-        }
-        chapters.sort { $0.start < $1.start }
-        // 公式は先頭が0:00で複数ある場合のみチャプターとして扱う
-        guard chapters.count >= 2, chapters.first?.start == 0 else { return [] }
-        return chapters
-    }
-}
-
-
-/// フィード先頭ページの永続キャッシュ（起動直後に前回分を即表示し、裏で更新する）。
-/// ホームも登録フィードもアカウント依存のため、保存キーを
-/// ログイン状態（Auth.loginScope）で分ける。ログアウト／
-/// アカウント切替後に前アカウントの内容を初期表示しない。
-/// あわせて保存時刻を持ち、古すぎる分は即表示に使わない
-enum FeedCache {
-    /// 即表示に使う上限。これより古い分は裏更新を待つ
-    private static let ttl: TimeInterval = 24 * 60 * 60
-
-    private struct Entry: Codable {
-        var savedAt: Date
-        var videos: [VideoItem]
-    }
-
-    private static func storageKey(_ key: String,
-                                   scope: String = Auth.loginScope)
-        -> String {
-        "ytlite.feedCache.\(key).\(scope)"
-    }
-
-    /// 広告混入分（チャンネル名が区切り文字だけ）を既存キャッシュからも落とす
-    private static func isAdLike(_ video: VideoItem) -> Bool {
-        let name = video.channelTitle.trimmingCharacters(in: .whitespaces)
-        return !name.isEmpty && name.allSatisfy { ".•・·-|/".contains($0) }
-    }
-
-    /// 掃除済みのscope。load/saveのたびにUserDefaultsの
-    /// 全キーを走査しないよう、scopeが変わった時だけ掃除する
-    private static var purgedScope: String?
-    private static let purgeLock = NSLock()
-
-    /// 現在のアカウント以外のキーを掃除する。ログアウトした
-    /// アカウントや、refresh token更新で変わった旧scopeの
-    /// フィードを端末内に残し続けないため
-    private static func purgeOtherScopes() {
-        let scope = Auth.loginScope
-        purgeLock.lock()
-        if purgedScope == scope {
-            purgeLock.unlock()
-            return
-        }
-        purgedScope = scope
-        purgeLock.unlock()
-        let current = Set([
-            storageKey("home", scope: scope),
-            storageKey("subscriptions", scope: scope),
-        ])
-        for key in UserDefaults.standard
-            .dictionaryRepresentation().keys
-        where key.hasPrefix("ytlite.feedCache.")
-            && !current.contains(key) {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
-    }
-
-    static func load(_ key: String) -> [VideoItem] {
-        // アカウント分離前の固定キー分も含め、現在以外は消す
-        purgeOtherScopes()
-        guard let data = UserDefaults.standard.data(
-                forKey: storageKey(key)),
-              let entry = try? JSONDecoder().decode(
-                Entry.self, from: data)
-        else { return [] }
-        guard Date().timeIntervalSince(entry.savedAt) < ttl else {
-            UserDefaults.standard.removeObject(
-                forKey: storageKey(key))
-            return []
-        }
-        return entry.videos.filter { !isAdLike($0) }
-    }
-
-    static func clear() {
-        purgeLock.lock()
-        purgedScope = nil
-        purgeLock.unlock()
-        // アカウント分離後のキーも含め、フィードキャッシュを
-        // 全て消す（ストレージ管理からの削除用）
-        for key in UserDefaults.standard.dictionaryRepresentation().keys
-        where key.hasPrefix("ytlite.feedCache.") {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
-    }
-
-    /// scopeは取得開始時点のログイン状態を渡す。取得中に
-    /// アカウントが切り替わっても、旧アカウントの結果を
-    /// 新アカウントのキーへ保存しないため
-    static func save(_ key: String, _ videos: [VideoItem],
-                     scope: String = Auth.loginScope) {
-        purgeOtherScopes()
-        let head = Array(videos.filter { !isAdLike($0) }.prefix(20))
-        let entry = Entry(savedAt: Date(), videos: head)
-        if let data = try? JSONEncoder().encode(entry) {
-            UserDefaults.standard.set(
-                data, forKey: storageKey(key, scope: scope))
-        }
-    }
-}
-
-// MARK: - ローカル視聴履歴
-//
-// サーバー履歴（FEhistory）は視聴日時を返さないため、日付分けは
-// このアプリで見た分をローカル記録して行う。サーバー履歴の動画と
-// ローカル記録を突き合わせ、記録があるものは日付グループへ、
-// 無いものは「それ以前」へ入れる（公式の日付分けの見た目再現）。
-
-struct WatchRecord: Codable, Hashable {
-    var video: VideoItem
-    var watchedAt: Date
-    var isShort: Bool = false
-}
-
-enum LocalWatchHistory {
-    private static let key = "ytlite.watchHistory"
-
-    /// 読み取りキャッシュ。履歴画面は動画ごとに記録を引くため、
-    /// 毎回UserDefaultsのJSON（最大500件）をデコードすると
-    /// 件数の二乗で重くなる。初回だけデコードし、書き込みで更新する
-    private static var cache: [WatchRecord]?
-    private static let cacheLock = NSLock()
-    /// 遅延保存の世代と予約有無。再生のたびの全件JSON
-    /// （最大500件）保存をまとめ、最後の記録から2秒後に
-    /// 書く。前面を離れる時も書き切るため、失われるのは
-    /// 強制終了・クラッシュ直前の記録だけ。消去は即時保存
-    private static var persistGeneration = 0
-    private static var persistPending = false
-    private static var resignObserverRegistered = false
-
-    static var records: [WatchRecord] {
-        get {
-            cacheLock.lock()
-            let cached = cache
-            cacheLock.unlock()
-            if let cached { return cached }
-            let decoded: [WatchRecord]
-            if let data = UserDefaults.standard.data(forKey: key) {
-                if let value = try? JSONDecoder()
-                    .decode([WatchRecord].self, from: data) {
-                    decoded = value
-                } else {
-                    // 空として上書きされる前に退避しておく
-                    PersistedDataGuard.backupCorrupt(
-                        key: key, data: data)
-                    decoded = []
-                }
-            } else {
-                decoded = []
-            }
-            cacheLock.lock()
-            // デコード中に書き込みが入っていたらそちらを優先する
-            if let current = cache {
-                cacheLock.unlock()
-                return current
-            }
-            cache = decoded
-            cacheLock.unlock()
-            return decoded
-        }
-        set {
-            let head = Array(newValue.prefix(500))
-            cacheLock.lock()
-            cache = head
-            // 即時保存が遅延保存を追い越す。世代を進めて
-            // 予約中の古い内容が後から書かれないようにする
-            persistGeneration += 1
-            persistPending = false
-            cacheLock.unlock()
-            if let data = try? JSONEncoder().encode(head) {
-                UserDefaults.standard.set(data, forKey: key)
-            }
-        }
-    }
-
-    static func record(_ video: VideoItem, isShort: Bool = false) {
-        guard !video.id.isEmpty,
-              Settings.localHistoryEnabled else { return }
-        var list = records.filter { $0.video.id != video.id }
-        list.insert(WatchRecord(video: video, watchedAt: Date(),
-                                isShort: isShort), at: 0)
-        // 読み取りキャッシュは即時更新し、永続化だけ遅らせる
-        // （画面表示は従来通り即座に新しい履歴になる）
-        let head = Array(list.prefix(500))
-        cacheLock.lock()
-        cache = head
-        persistGeneration += 1
-        let generation = persistGeneration
-        persistPending = true
-        let needsObserver = !resignObserverRegistered
-        resignObserverRegistered = true
-        cacheLock.unlock()
-        if needsObserver {
-            // UIKitをimportしないため通知名の文字列で登録する
-            NotificationCenter.default.addObserver(
-                forName: Notification.Name(
-                    "UIApplicationWillResignActiveNotification"),
-                object: nil, queue: nil) { _ in
-                flushPendingPersist()
-            }
-        }
-        Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            flushPendingPersist(generation: generation)
-        }
-    }
-
-    /// 予約中の遅延保存を書き切る。世代指定時は、その後に
-    /// 新しい記録・消去が入っていたら何もしない
-    private static func flushPendingPersist(
-        generation: Int? = nil) {
-        cacheLock.lock()
-        guard persistPending,
-              generation == nil
-                || generation == persistGeneration,
-              let snapshot = cache else {
-            cacheLock.unlock()
-            return
-        }
-        persistPending = false
-        let currentGeneration = persistGeneration
-        cacheLock.unlock()
-        guard let data = try? JSONEncoder().encode(snapshot)
-        else { return }
-        cacheLock.lock()
-        // エンコード中に消去・新しい記録が入っていたら、
-        // 古い内容で上書きしない（新しい側が書き切る）
-        if currentGeneration == persistGeneration {
-            UserDefaults.standard.set(data, forKey: key)
-        }
-        cacheLock.unlock()
-    }
-
-    static func clear() {
-        records = []
-        PersistedDataGuard.removeBackup(key: key)
-    }
-}
