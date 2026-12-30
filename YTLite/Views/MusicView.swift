@@ -2259,18 +2259,6 @@ private struct MusicViewContent: View {
                 toggleShuffleReorderingQueue()
             }
         }
-        .onChange(of: state.queueState.spaceControlRequest) {
-            _, request in
-            guard let request else { return }
-            switch request.kind {
-            case .like:
-                if let track = currentTrack {
-                    toggleLike(track)
-                }
-            case .shuffle:
-                toggleShuffleReorderingQueue()
-            }
-        }
         .onChange(of: state.queueState.spaceLyricsRequest) {
             _, request in
             guard let request, let track = currentTrack,
