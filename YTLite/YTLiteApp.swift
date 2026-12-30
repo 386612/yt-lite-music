@@ -26,25 +26,10 @@ struct YTLiteApp: App {
     @AppStorage(Settings.appLanguageKey) private var appLanguage = "ja"
     @Environment(\.scenePhase) private var scenePhase
 
-    /// 公式風タブバー（自前浮遊カプセル）の占有高さ。
-    /// safeAreaInsetはTabView内へ伝わらないため、各スクロール
-    /// 画面の末尾余白用にEnvironmentで配る。旧iOSでは自前
-    /// バーにならないため0
-    private var customTabBarBottomInset: CGFloat {
-        #if compiler(>=6.2)
-        if liquidGlass, #available(iOS 26.0, *) {
-            return 54
-        }
-        #endif
-        return 0
-    }
-
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(\.ytLiquidGlass, liquidGlass)
-                .environment(\.ytCustomTabBarBottomInset,
-                             customTabBarBottomInset)
                 .environment(\.ytLiquidGlassTransparency,
                              liquidGlassTransparency)
                 // 表示言語に合わせて日付・数値書式も切り替える。

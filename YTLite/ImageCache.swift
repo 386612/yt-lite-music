@@ -1078,6 +1078,8 @@ struct CommentAttachmentImageView: View {
     }
 }
 
+
+
 /// アニメーションUIImageの表示。画面外では止める
 private struct AnimatedUIImageView: UIViewRepresentable {
     let image: UIImage

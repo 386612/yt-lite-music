@@ -215,19 +215,7 @@ extension EnvironmentValues {
     }
 }
 
-/// 公式風タブバー（自前浮遊カプセル）の占有高さ。
-/// スクロール末尾がバーの後ろに隠れないよう、各画面が
-/// 末尾余白へ足す。通常／既存デザインでは0
-private struct YTCustomTabBarBottomInsetKey: EnvironmentKey {
-    static let defaultValue: CGFloat = 0
-}
 
-extension EnvironmentValues {
-    var ytCustomTabBarBottomInset: CGFloat {
-        get { self[YTCustomTabBarBottomInsetKey.self] }
-        set { self[YTCustomTabBarBottomInsetKey.self] = newValue }
-    }
-}
 
 #if compiler(>=6.2)
 /// 透明感設定からガラス素材を作る。未知の値は従来の
@@ -290,49 +278,11 @@ struct YTFrostedBackground: View {
     }
 }
 
-/// 動画ページ側の自前スタック（RoutePage）の中かどうか。
-/// 自前スタックではRoutePage自身がタイトルバー＋戻るボタンを
-/// 持つため、各ページ側で戻るボタンを二重に出さないための印
-private struct YTInCustomStackKey: EnvironmentKey {
-    static let defaultValue = false
-}
 
-extension EnvironmentValues {
-    var ytInCustomStack: Bool {
-        get { self[YTInCustomStackKey.self] }
-        set { self[YTInCustomStackKey.self] = newValue }
-    }
-}
 extension View {
-    /// 円形ボタン用ガラス。fallbackは旧iOS／旧SDK／既存デザインでの背景色
-    func ytFrostedCircle(interactive: Bool = true,
-                         fallback: Color = Color.black.opacity(0.55))
-        -> some View {
-        modifier(YTGlassCircleModifier(interactive: interactive,
-                                       fallback: fallback,
-                                       frosted: true))
-    }
 
-    func ytFrostedCapsule(fallback: Color = Color.black.opacity(0.65))
-        -> some View {
-        modifier(YTGlassCapsuleModifier(fallback: fallback,
-                                        frosted: true))
-    }
 
-    func ytFrostedRounded(_ radius: CGFloat,
-                          fallback: Color = Color.black.opacity(0.65))
-        -> some View {
-        modifier(YTGlassRoundedModifier(radius: radius,
-                                        fallback: fallback,
-                                        frosted: true))
-    }
 
-    func ytFrostedCircleOnly(size: CGFloat = 36,
-                             fallback: Color? = nil) -> some View {
-        modifier(YTGlassCircleOnlyModifier(size: size,
-                                           fallback: fallback,
-                                           frosted: true))
-    }
 
     /// ピル（カプセル）用ガラス。既存デザイン・旧iOSでは半透明黒
     /// カプセルになる（左下の時間表示など、明るい映像上でも
@@ -366,135 +316,9 @@ extension View {
         modifier(YTSheetBackgroundModifier())
     }
 
-    /// pushされたページの戻るボタン統一。iOS 26のシステム戻る
-    /// ボタンは既存デザインでもLiquid Glassのまま戻らず、
-    /// スライドで閉じる時にガラスのモーフィングでガタつくため、
-    /// 既存デザインではシステムボタンを隠して素のシェブロンに
-    /// 替える（チャンネルページ・RoutePageと同じ形）。
-    /// Liquid Glass時はシステムのガラスボタンのまま。
-    /// forcePlain時はLiquid Glass時も素のシェブロンにする。
-    /// 自前スタック（RoutePage）内ではRoutePage側のバーが
-    /// あるため何もしない
-    func ytLegacyBackButton(path: Binding<[Route]>,
-                            forcePlain: Bool = false) -> some View {
-        modifier(YTLegacyBackButtonModifier(path: path,
-                                            forcePlain: forcePlain))
-    }
 }
 
-private struct YTLegacyBackButtonModifier: ViewModifier {
-    @Binding var path: [Route]
-    var forcePlain: Bool = false
-    @Environment(\.ytLiquidGlass) private var liquidGlass
-    @Environment(\.ytInCustomStack) private var inCustomStack
 
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if (forcePlain || !liquidGlass) && !inCustomStack {
-            content
-                .navigationBarBackButtonHidden(true)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            if !path.isEmpty { path.removeLast() }
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.body.bold())
-                                .foregroundColor(YTColor.primaryText)
-                                .frame(width: 32, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(L("戻る"))
-                    }
-                    .ytToolbarGlass(false)
-                }
-                // 戻るボタンを隠すとスライドで閉じるジェスチャーも
-                // 無効化されるため、UIKit側で再度有効にする
-                .background(InteractivePopEnabler())
-        } else {
-            content
-        }
-    }
-}
-
-/// 戻るボタンを隠したページでも、左端スライドで閉じる
-/// （インタラクティブpop）を効かせるための補助。
-/// SwiftUIでnavigationBarBackButtonHidden(true)にすると
-/// システムがジェスチャー自体を無効化するため、表示中だけ
-/// デリゲートを差し替えて再度有効にする。スタックが1枚だけの
-/// 時は開始させない（ルートで発火すると画面が固まるため）。
-/// 動画ページ側の自前スタックではNavigationControllerが
-/// 無いため何もしない
-struct InteractivePopEnabler: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> EnablerViewController {
-        EnablerViewController()
-    }
-
-    func updateUIViewController(_ controller: EnablerViewController,
-                                context: Context) {
-        controller.enableIfVisible()
-    }
-
-    final class EnablerViewController: UIViewController,
-                                       UIGestureRecognizerDelegate {
-        private var isVisible = false
-        private weak var originalDelegate: AnyObject?
-        // pop完了後はnavigationControllerがnilになるため保持しておく
-        private weak var capturedNav: UINavigationController?
-
-        deinit {
-            // viewDidDisappearを通らずに破棄された場合も、
-            // 差し替えたdelegateを元へ戻す（delegateはweak
-            // なので放置するとnilになり、元のdelegateが
-            // 復活しないままになる）
-            if let gesture = capturedNav?
-                .interactivePopGestureRecognizer,
-               (gesture.delegate as AnyObject?) === self {
-                gesture.delegate =
-                    originalDelegate as? UIGestureRecognizerDelegate
-            }
-        }
-
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            isVisible = true
-            enableIfVisible()
-        }
-
-        override func viewDidDisappear(_ animated: Bool) {
-            super.viewDidDisappear(animated)
-            isVisible = false
-            // 次のページ（システム戻るボタンのページ等）へ
-            // 影響を持ち越さないよう元に戻す。スライドを
-            // キャンセルした場合はviewDidDisappearが呼ばれず、
-            // viewWillAppearで再度有効化される
-            if let gesture = (capturedNav ?? navigationController)?
-                .interactivePopGestureRecognizer,
-               (gesture.delegate as AnyObject?) === self {
-                gesture.delegate =
-                    originalDelegate as? UIGestureRecognizerDelegate
-            }
-        }
-
-        func enableIfVisible() {
-            guard isVisible,
-                  let nav = navigationController,
-                  let gesture = nav
-                      .interactivePopGestureRecognizer else { return }
-            capturedNav = nav
-            if (gesture.delegate as AnyObject?) !== self {
-                originalDelegate = gesture.delegate as AnyObject?
-                gesture.delegate = self
-            }
-            gesture.isEnabled = true
-        }
-
-        func gestureRecognizerShouldBegin(
-            _ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            (navigationController?.viewControllers.count ?? 0) > 1
-        }
-    }
-}
 
 private struct YTGlassCircleOnlyModifier: ViewModifier {
     var size: CGFloat
@@ -713,66 +537,11 @@ struct YTHideSystemTabBar: ViewModifier {
     }
 }
 
-/// 円形アバター（読み込み中はグレー円）
-/// ライブ中と分かったチャンネルIDの共有記録。公式同様、
-/// 赤縁は動画単位ではなくチャンネル単位で付けるため、
-/// どこかでライブ中と分かったら他画面のカードにも反映する
-final class LiveChannelStore: ObservableObject {
-    static let shared = LiveChannelStore()
-    @Published private(set) var liveChannelIDs: Set<String> = []
-    /// チャンネルID→ライブ配信の動画（赤縁タップで開く用）
-    private(set) var liveVideos: [String: VideoItem] = [:]
-    /// 最後にライブ中と確認した時刻。終了を確認できない
-    /// まま残った分（配信終了後に見に行かなかった等）が
-    /// 赤縁を出し続けないよう、古い分は失効させる。
-    /// ライブ中はカード表示・全確認のたびに再確認される
-    private var markedAt: [String: Date] = [:]
-    private static let expiry: TimeInterval = 2 * 60 * 60
-    private static let capacity = 200
-
-    func markLive(_ channelID: String,
-                  video: VideoItem? = nil) {
-        guard !channelID.isEmpty else { return }
-        pruneExpired()
-        markedAt[channelID] = Date()
-        if let video { liveVideos[channelID] = video }
-        if !liveChannelIDs.contains(channelID) {
-            liveChannelIDs.insert(channelID)
-        }
-        // 上限を超えたら古い確認順に落とす
-        while liveChannelIDs.count > Self.capacity,
-              let oldest = markedAt.min(
-                  by: { $0.value < $1.value })?.key {
-            markNotLive(oldest)
-        }
-    }
-
-    func markNotLive(_ channelID: String) {
-        liveChannelIDs.remove(channelID)
-        liveVideos.removeValue(forKey: channelID)
-        markedAt.removeValue(forKey: channelID)
-    }
-
-    /// 失効した分を落とす。markLiveのたびに確認する
-    /// （件数は上限200のため走査は軽い）
-    private func pruneExpired() {
-        let cutoff = Date().addingTimeInterval(-Self.expiry)
-        for (channelID, at) in markedAt where at < cutoff {
-            liveChannelIDs.remove(channelID)
-            liveVideos.removeValue(forKey: channelID)
-            markedAt.removeValue(forKey: channelID)
-        }
-    }
-}
 
 struct AvatarView: View {
     let url: URL?
     var size: CGFloat = 36
     var initial: String? = nil
-    /// ライブ中は公式同様、アイコンの少し外側に赤い縁を付ける
-    var isLive: Bool = false
-    /// チャンネル単位のライブ判定用（分かっている場合）
-    var channelID: String = ""
 
     private var maxPixelSize: Int { size > 64 ? 256 : 128 }
 
@@ -801,107 +570,12 @@ struct AvatarView: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        // レイアウトをずらさないよう、縁は枠の外側へ重ねるだけにする。
-        // ライブ判定の購読はこの重ね表示だけに閉じ込め、
-        // アバター本体が再評価されないようにする
-        .overlay {
-            LiveAvatarOverlay(isLive: isLive,
-                              channelID: channelID, size: size)
-        }
     }
 }
 
-/// コラボ動画の重なったアイコン（公式同様、左から
-/// 少しずつずらして重ねる）。1件以下なら通常表示
-struct AvatarStackView: View {
-    let urls: [URL]
-    /// 1件以下の時に使う通常アバター（解決済みURL等）
-    var fallbackURL: URL? = nil
-    var size: CGFloat = 36
-    var initial: String? = nil
-    var isLive: Bool = false
-    var channelID: String = ""
 
-    var body: some View {
-        if urls.count <= 1 {
-            AvatarView(url: urls.first ?? fallbackURL,
-                       size: size,
-                       initial: initial, isLive: isLive,
-                       channelID: channelID)
-        } else {
-            HStack(spacing: -size * 0.38) {
-                ForEach(Array(urls.prefix(5).enumerated()),
-                        id: \.offset) { index, url in
-                    AvatarView(url: url, size: size,
-                               isLive: isLive && index == 0,
-                               channelID: index == 0
-                                   ? channelID : "")
-                        .overlay {
-                            Circle().stroke(
-                                YTColor.background,
-                                lineWidth: 2)
-                        }
-                        .zIndex(Double(urls.count - index))
-                }
-            }
-        }
-    }
-}
 
-/// 赤縁＋「ライブ」バッジ。購読は1アバター1つまで。
-/// isLiveが確定している分・channelIDが無い分は購読しない
-/// （ライブ状態が変わるたびに全アバターの重ね表示が
-/// 再評価されるのを減らす）
-private struct LiveAvatarOverlay: View {
-    var isLive: Bool
-    var channelID: String
-    var size: CGFloat
 
-    var body: some View {
-        if isLive {
-            LiveAvatarMark(size: size)
-        } else if !channelID.isEmpty {
-            LiveAvatarObservedMark(channelID: channelID,
-                                   size: size)
-        }
-    }
-}
-
-private struct LiveAvatarObservedMark: View {
-    var channelID: String
-    var size: CGFloat
-    @ObservedObject private var liveStore = LiveChannelStore.shared
-    var body: some View {
-        if liveStore.liveChannelIDs.contains(channelID) {
-            LiveAvatarMark(size: size)
-        }
-    }
-}
-
-private struct LiveAvatarMark: View {
-    var size: CGFloat
-    var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.red, lineWidth: max(2, size * 0.055))
-                .frame(width: size + 6, height: size + 6)
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                Text(verbatim: L("ライブ"))
-                    .font(.system(size: max(9, size * 0.3),
-                                  weight: .bold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 3)
-                    .background(Color.red)
-                    .cornerRadius(2)
-                    .offset(y: size * 0.08)
-            }
-            .frame(width: size, height: size)
-        }
-    }
-}
 
 /// 押下時にラベルを半透明にしないボタンスタイル。
 /// 既定／plainでも環境によって押下時に不透明度が下がり、
@@ -913,36 +587,3 @@ struct YTNoDimButtonStyle: ButtonStyle {
     }
 }
 
-/// チャンネル登録ボタン（公式の白ピル / 登録済みはグレー＋ベル）
-struct SubscribeButton: View {
-    var isSubscribed: Bool
-    var isBusy: Bool = false
-    var fullWidth: Bool = false
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if isSubscribed {
-                    Image(systemName: "bell")
-                        .font(.footnote)
-                }
-                Text(isSubscribed ? L("登録済み") : L("チャンネル登録"))
-                    .font(.footnote.bold())
-                if isSubscribed {
-                    Image(systemName: "chevron.down")
-                        .font(.caption2)
-                }
-            }
-            .foregroundColor(isSubscribed ? YTColor.primaryText : YTColor.background)
-            .frame(maxWidth: fullWidth ? .infinity : nil)
-            .padding(.horizontal, 14)
-            .padding(.vertical, fullWidth ? 10 : 8)
-            .background(isSubscribed ? YTColor.surface : YTColor.primaryText)
-            .cornerRadius(20)
-            .opacity(isBusy ? 0.5 : 1)
-        }
-        .buttonStyle(.plain)
-        .disabled(isBusy)
-    }
-}
