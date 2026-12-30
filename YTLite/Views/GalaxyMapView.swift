@@ -366,44 +366,11 @@ struct GalaxyWarpOverlay: View {
                                   geo.size.height) / 2
             ZStack {
                 Canvas { context, size in
-                    let c = CGPoint(x: size.width / 2,
-                                    y: size.height / 2)
-                    // 星条。角度は黄金角で散らし、長さと
-                    // 明るさは決定的な疑似乱数でばらつかせる
-                    for index in 0..<110 {
-                        let seed = Double(index)
-                        let angle = seed * 2.39996
-                        let jitter = abs(sin(seed * 12.9898)
-                                         * 43758.5453)
-                            .truncatingRemainder(
-                                dividingBy: 1)
-                        let speed = 0.55 + jitter * 0.9
-                        let head = (0.04 + p * speed)
-                            * maxRadius
-                        let length = (0.10 + jitter * 0.30)
-                            * maxRadius * intensity
-                        let tail = max(head - length, 0)
-                        let dx = cos(angle)
-                        let dy = sin(angle)
-                        var path = Path()
-                        path.move(to: CGPoint(
-                            x: c.x + dx * tail,
-                            y: c.y + dy * tail))
-                        path.addLine(to: CGPoint(
-                            x: c.x + dx * head,
-                            y: c.y + dy * head))
-                        // 星条は白〜青白のみ（実写寄り）
-                        let tint: Color = index % 3 == 0
-                            ? Color(red: 0.78, green: 0.86,
-                                    blue: 1.0)
-                            : .white
-                        context.stroke(
-                            path,
-                            with: .color(tint.opacity(
-                                (0.25 + jitter * 0.75)
-                                    * intensity)),
-                            lineWidth: 1 + jitter * 1.8)
-                    }
+                    drawWarpStreaks(context: &context,
+                                    size: size,
+                                    progress: p,
+                                    intensity: intensity,
+                                    maxRadius: maxRadius)
                 }
                 // 中心のフラッシュ
                 Circle()
@@ -437,5 +404,45 @@ struct GalaxyWarpOverlay: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// 星条。角度は黄金角で散らし、長さと明るさは
+    /// 決定的な疑似乱数でばらつかせる。色は白〜青白のみ
+    private func drawWarpStreaks(
+        context: inout GraphicsContext, size: CGSize,
+        progress: Double, intensity: Double,
+        maxRadius: CGFloat) {
+        let center = CGPoint(x: size.width / 2,
+                             y: size.height / 2)
+        for index in 0..<110 {
+            let seed: Double = Double(index)
+            let angle: Double = seed * 2.39996
+            let hashed: Double = abs(
+                sin(seed * 12.9898) * 43758.5453)
+            let jitter: Double = hashed
+                .truncatingRemainder(dividingBy: 1)
+            let speed: Double = 0.55 + jitter * 0.9
+            let head: CGFloat = CGFloat(0.04 + progress * speed)
+                * maxRadius
+            let length: CGFloat = CGFloat(
+                (0.10 + jitter * 0.30) * intensity) * maxRadius
+            let tail: CGFloat = max(head - length, 0)
+            let dx: CGFloat = cos(angle)
+            let dy: CGFloat = sin(angle)
+            var path = Path()
+            path.move(to: CGPoint(x: center.x + dx * tail,
+                                  y: center.y + dy * tail))
+            path.addLine(to: CGPoint(x: center.x + dx * head,
+                                     y: center.y + dy * head))
+            let tint: Color = index % 3 == 0
+                ? Color(red: 0.78, green: 0.86, blue: 1.0)
+                : .white
+            let opacity: Double = (0.25 + jitter * 0.75)
+                * intensity
+            let width: CGFloat = CGFloat(1 + jitter * 1.8)
+            context.stroke(path,
+                           with: .color(tint.opacity(opacity)),
+                           lineWidth: width)
+        }
     }
 }

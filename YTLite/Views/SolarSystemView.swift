@@ -277,10 +277,11 @@ struct SolarSystemView: View {
         -> Camera {
         let days = simDays(at: date)
         if let flight {
-            let raw = date.timeIntervalSince(flight.startDate)
+            let raw: Double = date
+                .timeIntervalSince(flight.startDate)
                 / flight.duration
-            let t = min(max(raw, 0), 1)
-            let eased = t * t * (3 - 2 * t)
+            let t: Double = min(max(raw, 0), 1)
+            let eased: Double = t * t * (3 - 2 * t)
             let target = flightTarget(flight, days: days,
                                       size: size)
             return Camera(
@@ -463,140 +464,168 @@ struct SolarSystemView: View {
 
     private func orbitCanvas(date: Date, camera: Camera,
                              size: CGSize) -> some View {
-        let days = simDays(at: date)
-        let scale = scalePoints(zoom: camera.zoom, size: size)
-        let sunPos = screenPosition(world: .zero,
-                                    camera: camera, size: size)
-        let bass = bassLevel(at: date)
-        return Canvas { context, canvasSize in
-            // 軌道リング（実物比のAU半径、傾きで楕円に）
-            for spec in Self.planets {
-                let radiusX = CGFloat(spec.au) * scale
-                guard radiusX < 6000 else { continue }
-                let rect = CGRect(
-                    x: sunPos.x - radiusX,
-                    y: sunPos.y - radiusX * Self.tilt,
-                    width: radiusX * 2,
-                    height: radiusX * Self.tilt * 2)
-                let focused = focusedID == spec.id
-                context.stroke(
-                    Path(ellipseIn: rect),
-                    with: .color(Color(
-                        red: 0.65, green: 0.76, blue: 1.0)
-                        .opacity(focused ? 0.34 : 0.15)),
-                    lineWidth: focused ? 1.1 : 0.7)
-            }
-            // いいね星座: いいねした曲の数だけ星が
-            // 土星軌道の外側（11.8AU）の環に並び、
-            // 線で結ばれる。全体表示でだけ見える
-            let likedCount = min(queueState.likedIDs.count, 36)
-            if likedCount >= 3, camera.zoom < 1.8 {
-                let alpha = 0.55
-                    * min(max((1.8 - camera.zoom) / 0.8, 0), 1)
-                var points: [CGPoint] = []
-                for index in 0..<likedCount {
-                    let jitter = sin(Double(index) * 12.9898)
-                        * 0.35
-                    let angle = Double(index)
-                        / Double(likedCount) * 2 * Double.pi
-                        + jitter * 0.12
-                    let radius = 11.8 + jitter
-                    points.append(screenPosition(
-                        world: CGPoint(x: cos(angle) * radius,
-                                       y: sin(angle) * radius),
-                        camera: camera, size: size))
-                }
-                var line = Path()
-                line.move(to: points[0])
-                for point in points.dropFirst() {
-                    line.addLine(to: point)
-                }
-                line.closeSubpath()
-                context.stroke(
-                    line,
-                    with: .color(Color.white
-                        .opacity(alpha * 0.35)),
-                    lineWidth: 0.7)
-                for point in points {
-                    let rect = CGRect(x: point.x - 1.6,
-                                      y: point.y - 1.6,
-                                      width: 3.2, height: 3.2)
-                    context.fill(Path(ellipseIn: rect),
-                                 with: .color(Color.white
-                                     .opacity(alpha)))
-                }
-            }
-            // キュー小惑星帯: キューの曲が火星と木星の
-            // 間（2.35〜3.15AU、実在の小惑星帯）を
-            // ケプラーの法則（周期∝半径^1.5）で周回する
-            let queue = queueState.queue
-            if !queue.isEmpty {
-                for (index, _) in queue.prefix(28).enumerated() {
-                    let pos = asteroidPosition(index: index,
-                                               days: days)
-                    let point = screenPosition(
-                        world: pos, camera: camera, size: size)
-                    guard point.x > -20, point.x < size.width + 20,
-                          point.y > -20,
-                          point.y < size.height + 20 else {
-                        continue
-                    }
-                    let isCurrent = index == queueState.queueIndex
-                    let radius: CGFloat = isCurrent ? 4.2 : 2.3
-                    if isCurrent {
-                        let glow = CGRect(
-                            x: point.x - 9, y: point.y - 9,
-                            width: 18, height: 18)
-                        context.fill(
-                            Path(ellipseIn: glow),
-                            with: .color(glowColor.opacity(0.30)))
-                    }
-                    let rect = CGRect(
-                        x: point.x - radius, y: point.y - radius,
-                        width: radius * 2, height: radius * 2)
-                    context.fill(
-                        Path(ellipseIn: rect),
-                        with: .color(isCurrent
-                            ? Color.white
-                            : Color(red: 0.85, green: 0.78,
-                                    blue: 0.66)
-                                .opacity(0.85)))
-                }
-            }
-            // ビートの太陽フレア: 低音で中心（太陽）が
-            // 炎の筋を噴く
-            if track != nil, player.isPlaybackActive,
-               bass > 0.06, !reduceMotion {
-                let sunDiameter = sunDiameter(zoom: camera.zoom)
-                for index in 0..<24 {
-                    let angle = Double(index) / 24
-                        * 2 * Double.pi
-                        + date.timeIntervalSinceReferenceDate
-                            * 0.15
-                    let wobble = 0.6 + 0.4
-                        * sin(Double(index) * 7.3
-                              + date.timeIntervalSinceReferenceDate
-                                  * 6)
-                    let inner = sunDiameter * 0.52
-                    let outer = inner + sunDiameter
-                        * CGFloat(bass) * 0.85
-                        * CGFloat(wobble)
-                    var ray = Path()
-                    ray.move(to: CGPoint(
-                        x: sunPos.x + cos(angle) * inner,
-                        y: sunPos.y + sin(angle) * inner))
-                    ray.addLine(to: CGPoint(
-                        x: sunPos.x + cos(angle) * outer,
-                        y: sunPos.y + sin(angle) * outer))
-                    context.stroke(
-                        ray,
-                        with: .color(glowColor.opacity(
-                            Double(bass) * 0.55)),
-                        lineWidth: 2.2)
-                }
-            }
+        let days: Double = simDays(at: date)
+        let scale: CGFloat = scalePoints(zoom: camera.zoom,
+                                         size: size)
+        let sunPos: CGPoint = screenPosition(
+            world: .zero, camera: camera, size: size)
+        let bass: Float = bassLevel(at: date)
+        return Canvas { context, _ in
+            drawOrbitRings(context: &context, scale: scale,
+                           sunPos: sunPos)
+            drawLikedConstellation(context: &context,
+                                   camera: camera, size: size)
+            drawAsteroidBelt(context: &context, days: days,
+                             camera: camera, size: size)
+            drawSolarFlare(context: &context, date: date,
+                           camera: camera, sunPos: sunPos,
+                           bass: bass)
         }
         .allowsHitTesting(false)
+    }
+
+    /// 軌道リング（実物比のAU半径、傾きで楕円に）
+    private func drawOrbitRings(
+        context: inout GraphicsContext,
+        scale: CGFloat, sunPos: CGPoint) {
+        for spec in Self.planets {
+            let radiusX: CGFloat = CGFloat(spec.au) * scale
+            guard radiusX < 6000 else { continue }
+            let radiusY: CGFloat = radiusX * Self.tilt
+            let rect = CGRect(x: sunPos.x - radiusX,
+                              y: sunPos.y - radiusY,
+                              width: radiusX * 2,
+                              height: radiusY * 2)
+            let focused: Bool = focusedID == spec.id
+            let opacity: Double = focused ? 0.34 : 0.15
+            let lineWidth: CGFloat = focused ? 1.1 : 0.7
+            let color = Color(red: 0.65, green: 0.76,
+                              blue: 1.0).opacity(opacity)
+            context.stroke(Path(ellipseIn: rect),
+                           with: .color(color),
+                           lineWidth: lineWidth)
+        }
+    }
+
+    /// いいね星座: いいねした曲の数だけ星が土星軌道の
+    /// 外側（11.8AU）の環に並び、線で結ばれる。
+    /// 全体表示でだけ見える
+    private func drawLikedConstellation(
+        context: inout GraphicsContext,
+        camera: Camera, size: CGSize) {
+        let likedCount: Int = min(queueState.likedIDs.count,
+                                  36)
+        guard likedCount >= 3, camera.zoom < 1.8 else {
+            return
+        }
+        let fade: Double = min(
+            max((1.8 - camera.zoom) / 0.8, 0), 1)
+        let alpha: Double = 0.55 * fade
+        var points: [CGPoint] = []
+        points.reserveCapacity(likedCount)
+        for index in 0..<likedCount {
+            let jitter: Double = sin(Double(index) * 12.9898)
+                * 0.35
+            let fraction: Double = Double(index)
+                / Double(likedCount)
+            let angle: Double = fraction * 2 * Double.pi
+                + jitter * 0.12
+            let radius: Double = 11.8 + jitter
+            let world = CGPoint(x: cos(angle) * radius,
+                                y: sin(angle) * radius)
+            points.append(screenPosition(world: world,
+                                         camera: camera,
+                                         size: size))
+        }
+        var line = Path()
+        line.move(to: points[0])
+        for point in points.dropFirst() {
+            line.addLine(to: point)
+        }
+        line.closeSubpath()
+        context.stroke(
+            line,
+            with: .color(Color.white.opacity(alpha * 0.35)),
+            lineWidth: 0.7)
+        for point in points {
+            let rect = CGRect(x: point.x - 1.6,
+                              y: point.y - 1.6,
+                              width: 3.2, height: 3.2)
+            context.fill(
+                Path(ellipseIn: rect),
+                with: .color(Color.white.opacity(alpha)))
+        }
+    }
+
+    /// キュー小惑星帯: キューの曲が火星と木星の間
+    /// （2.35〜3.15AU、実在の小惑星帯）をケプラーの
+    /// 法則（周期∝半径^1.5）で周回する
+    private func drawAsteroidBelt(
+        context: inout GraphicsContext, days: Double,
+        camera: Camera, size: CGSize) {
+        let queue = queueState.queue
+        guard !queue.isEmpty else { return }
+        let rockColor = Color(red: 0.85, green: 0.78,
+                              blue: 0.66).opacity(0.85)
+        for (index, _) in queue.prefix(28).enumerated() {
+            let world: CGPoint = asteroidPosition(
+                index: index, days: days)
+            let point: CGPoint = screenPosition(
+                world: world, camera: camera, size: size)
+            guard point.x > -20, point.x < size.width + 20,
+                  point.y > -20,
+                  point.y < size.height + 20 else {
+                continue
+            }
+            let isCurrent: Bool = index == queueState.queueIndex
+            let radius: CGFloat = isCurrent ? 4.2 : 2.3
+            if isCurrent {
+                let glow = CGRect(x: point.x - 9,
+                                  y: point.y - 9,
+                                  width: 18, height: 18)
+                context.fill(
+                    Path(ellipseIn: glow),
+                    with: .color(glowColor.opacity(0.30)))
+            }
+            let rect = CGRect(x: point.x - radius,
+                              y: point.y - radius,
+                              width: radius * 2,
+                              height: radius * 2)
+            let color: Color = isCurrent ? .white : rockColor
+            context.fill(Path(ellipseIn: rect),
+                         with: .color(color))
+        }
+    }
+
+    /// ビートの太陽フレア: 低音で中心（太陽）が
+    /// 炎の筋を噴く
+    private func drawSolarFlare(
+        context: inout GraphicsContext, date: Date,
+        camera: Camera, sunPos: CGPoint, bass: Float) {
+        guard track != nil, player.isPlaybackActive,
+              bass > 0.06, !reduceMotion else { return }
+        let diameter: CGFloat = sunDiameter(zoom: camera.zoom)
+        let now: Double = date.timeIntervalSinceReferenceDate
+        let inner: CGFloat = diameter * 0.52
+        let color = glowColor.opacity(Double(bass) * 0.55)
+        for index in 0..<24 {
+            let angle: Double = Double(index) / 24
+                * 2 * Double.pi + now * 0.15
+            let wobble: Double = 0.6 + 0.4
+                * sin(Double(index) * 7.3 + now * 6)
+            let length: CGFloat = diameter * CGFloat(bass)
+                * 0.85 * CGFloat(wobble)
+            let outer: CGFloat = inner + length
+            var ray = Path()
+            ray.move(to: CGPoint(
+                x: sunPos.x + cos(angle) * inner,
+                y: sunPos.y + sin(angle) * inner))
+            ray.addLine(to: CGPoint(
+                x: sunPos.x + cos(angle) * outer,
+                y: sunPos.y + sin(angle) * outer))
+            context.stroke(ray, with: .color(color),
+                           lineWidth: 2.2)
+        }
     }
 
     /// 小惑星（キュー曲）の世界座標
@@ -766,8 +795,8 @@ struct SolarSystemView: View {
                                  size: size)
         // 奥行き: 太陽の向こう側（y負）は小さく暗く、
         // 手前は大きく明るく（立体感）
-        let depthSin = world.y / spec.au
-        let depth = 0.86 + 0.14 * depthSin
+        let depthSin: Double = Double(world.y) / spec.au
+        let depth: Double = 0.86 + 0.14 * depthSin
         let diameter = planetDiameter(spec, zoom: camera.zoom,
                                       depth: depth)
         let isFocused = focusedID == spec.id
@@ -833,47 +862,46 @@ struct SolarSystemView: View {
             .accessibilityLabel(
                 "\(L(spec.labelKey)) · \(L(spec.nameKey))")
             if showMarker {
-                Button {
-                    guard !dragSuppressed() else { return }
-                    fly(to: spec.id)
-                } label: {
-                    HStack(spacing: 7) {
-                        Rectangle()
-                            .fill(Color(red: 0.75, green: 0.82,
-                                        blue: 1.0)
-                                .opacity(0.55))
-                            .frame(width: 20, height: 1)
-                        VStack(alignment: .leading,
-                               spacing: 0) {
-                            Text(verbatim: L(spec.labelKey))
-                                .font(.system(size: 12,
-                                              weight: .bold))
-                                .shadow(color: .black
-                                    .opacity(0.85),
-                                        radius: 5)
-                            Text(verbatim:
-                                "\(L(spec.nameKey)) · "
-                                + String(format: "%.2f AU",
-                                         spec.au))
-                                .font(.system(size: 9.5))
-                                .foregroundColor(
-                                    .white.opacity(0.62))
-                                .shadow(color: .black
-                                    .opacity(0.85),
-                                        radius: 5)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .position(markerPos)
-                .zIndex(4)
-                .accessibilityLabel(
-                    "\(L(spec.labelKey)) · \(L(spec.nameKey))")
+                planetMarker(spec, position: markerPos)
             }
         }
+    }
+
+
+    /// 惑星マーカー（リーダー線＋機能名・惑星名・AU）
+    private func planetMarker(_ spec: PlanetSpec,
+                              position: CGPoint) -> some View {
+        Button {
+            guard !dragSuppressed() else { return }
+            fly(to: spec.id)
+        } label: {
+            HStack(spacing: 7) {
+                Rectangle()
+                    .fill(Color(red: 0.75, green: 0.82,
+                                blue: 1.0).opacity(0.55))
+                    .frame(width: 20, height: 1)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: L(spec.labelKey))
+                        .font(.system(size: 12, weight: .bold))
+                        .shadow(color: .black.opacity(0.85),
+                                radius: 5)
+                    Text(verbatim: "\(L(spec.nameKey)) · "
+                         + String(format: "%.2f AU", spec.au))
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.white.opacity(0.62))
+                        .shadow(color: .black.opacity(0.85),
+                                radius: 5)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .position(position)
+        .zIndex(4)
+        .accessibilityLabel(
+            "\(L(spec.labelKey)) · \(L(spec.nameKey))")
     }
 
     // MARK: - おすすめ曲の彗星
@@ -891,6 +919,33 @@ struct SolarSystemView: View {
                        y: CGFloat(y) * size.height)
     }
 
+    /// 彗星の尾。頭から離れるほど薄く細く
+    private func drawCometTail(
+        context: inout GraphicsContext,
+        head: CGPoint, tail: CGPoint) {
+        let deltaX: CGFloat = tail.x - head.x
+        let deltaY: CGFloat = tail.y - head.y
+        for segment in 0..<14 {
+            let t0: Double = Double(segment) / 14
+            let t1: Double = Double(segment + 1) / 14
+            let p0 = CGPoint(
+                x: head.x + deltaX * CGFloat(t0),
+                y: head.y + deltaY * CGFloat(t0))
+            let p1 = CGPoint(
+                x: head.x + deltaX * CGFloat(t1),
+                y: head.y + deltaY * CGFloat(t1))
+            var path = Path()
+            path.move(to: p0)
+            path.addLine(to: p1)
+            let opacity: Double = 0.55 * (1 - t0)
+            let width: CGFloat = CGFloat(5 * (1 - t0) + 0.6)
+            context.stroke(
+                path,
+                with: .color(glowColor.opacity(opacity)),
+                lineWidth: width)
+        }
+    }
+
     @ViewBuilder
     private func cometView(date: Date,
                            size: CGSize) -> some View {
@@ -905,29 +960,8 @@ struct SolarSystemView: View {
                     size: size)
                 ZStack {
                     Canvas { context, _ in
-                        // 尾は頭から離れるほど薄く細く
-                        for segment in 0..<14 {
-                            let t0 = Double(segment) / 14
-                            let t1 = Double(segment + 1) / 14
-                            let p0 = CGPoint(
-                                x: pos.x + (tailPos.x - pos.x)
-                                    * CGFloat(t0),
-                                y: pos.y + (tailPos.y - pos.y)
-                                    * CGFloat(t0))
-                            let p1 = CGPoint(
-                                x: pos.x + (tailPos.x - pos.x)
-                                    * CGFloat(t1),
-                                y: pos.y + (tailPos.y - pos.y)
-                                    * CGFloat(t1))
-                            var path = Path()
-                            path.move(to: p0)
-                            path.addLine(to: p1)
-                            context.stroke(
-                                path,
-                                with: .color(glowColor.opacity(
-                                    0.55 * (1 - t0))),
-                                lineWidth: CGFloat(5 * (1 - t0) + 0.6))
-                        }
+                        drawCometTail(context: &context,
+                                      head: pos, tail: tailPos)
                     }
                     .allowsHitTesting(false)
                     Button {
@@ -1136,45 +1170,7 @@ struct SolarSystemView: View {
             }
             if track != nil {
                 // 進行は細い線。タップ／ドラッグでシーク
-                GeometryReader { geo in
-                    let fraction = player.duration > 0
-                        ? min(max(player.currentTime
-                                  / player.duration, 0), 1)
-                        : 0
-                    ZStack(alignment: .leading) {
-                        Rectangle()
-                            .fill(Color.white.opacity(0.22))
-                            .frame(height: 1)
-                        Rectangle()
-                            .fill(glowColor.opacity(0.95))
-                            .frame(width: geo.size.width
-                                   * CGFloat(fraction),
-                                   height: 1.6)
-                        Circle()
-                            .fill(Color.white)
-                            .frame(width: 5, height: 5)
-                            .shadow(color: glowColor,
-                                    radius: 5)
-                            .offset(x: geo.size.width
-                                    * CGFloat(fraction) - 2.5)
-                    }
-                    .frame(height: 28)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onEnded { value in
-                                guard player.duration > 0
-                                else { return }
-                                let ratio = min(max(
-                                    value.location.x
-                                        / geo.size.width,
-                                    0), 1)
-                                player.seek(
-                                    to: player.duration
-                                        * Double(ratio))
-                            })
-                }
-                .frame(height: 28)
+                sunSeekBar
                 HStack(spacing: 26) {
                     sunControlLabel(
                         L("前の曲"), active: true) {
@@ -1219,6 +1215,47 @@ struct SolarSystemView: View {
                 }
             }
         }
+    }
+
+
+    /// 太陽近接時の進行線。タップ／ドラッグでシーク
+    private var sunSeekBar: some View {
+        GeometryReader { geo in
+            let fraction: Double = player.duration > 0
+                ? min(max(player.currentTime
+                          / player.duration, 0), 1)
+                : 0
+            let filledWidth: CGFloat = geo.size.width
+                * CGFloat(fraction)
+            ZStack(alignment: .leading) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.22))
+                    .frame(height: 1)
+                Rectangle()
+                    .fill(glowColor.opacity(0.95))
+                    .frame(width: filledWidth, height: 1.6)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 5, height: 5)
+                    .shadow(color: glowColor, radius: 5)
+                    .offset(x: filledWidth - 2.5)
+            }
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onEnded { value in
+                        guard player.duration > 0
+                        else { return }
+                        let ratio: CGFloat = min(max(
+                            value.location.x / geo.size.width,
+                            0), 1)
+                        player.seek(
+                            to: player.duration
+                                * Double(ratio))
+                    })
+        }
+        .frame(height: 28)
     }
 
     private func sunControlLabel(
@@ -1481,20 +1518,9 @@ struct SolarSystemView: View {
         ZStack {
             // 衛星軌道の細い楕円
             Canvas { context, _ in
-                for index in slice.indices {
-                    let radius = moonRadius(index: index,
-                                            size: size)
-                    let rect = CGRect(
-                        x: center.x - radius,
-                        y: center.y - radius * 0.62,
-                        width: radius * 2,
-                        height: radius * 0.62 * 2)
-                    context.stroke(
-                        Path(ellipseIn: rect),
-                        with: .color(Color.white
-                            .opacity(0.07)),
-                        lineWidth: 0.7)
-                }
+                drawMoonOrbits(context: &context,
+                               count: slice.count,
+                               center: center, size: size)
             }
             .allowsHitTesting(false)
             ForEach(Array(slice.enumerated()),
@@ -1521,6 +1547,25 @@ struct SolarSystemView: View {
                            count: layerCount,
                            size: size) { moonLayer = $0 }
             }
+        }
+    }
+
+    /// 衛星軌道の細い楕円
+    private func drawMoonOrbits(
+        context: inout GraphicsContext, count: Int,
+        center: CGPoint, size: CGSize) {
+        let color = Color.white.opacity(0.07)
+        for index in 0..<count {
+            let radius: CGFloat = moonRadius(index: index,
+                                             size: size)
+            let radiusY: CGFloat = radius * 0.62
+            let rect = CGRect(x: center.x - radius,
+                              y: center.y - radiusY,
+                              width: radius * 2,
+                              height: radiusY * 2)
+            context.stroke(Path(ellipseIn: rect),
+                           with: .color(color),
+                           lineWidth: 0.7)
         }
     }
 
@@ -1725,62 +1770,8 @@ struct SolarSystemView: View {
             .prefix(24))
         ZStack {
             Canvas { context, _ in
-                for (index, item) in slice.enumerated() {
-                    let pos = starPosition(
-                        index: index, center: center,
-                        size: size)
-                    let isCurrent = item.videoID != nil
-                        && item.videoID == track?.id
-                    let cached = item.videoID.map {
-                        musicCache.isCached($0)
-                    } ?? false
-                    let liked = item.videoID.map {
-                        queueState.likedIDs.contains($0)
-                    } ?? false
-                    let color: Color = isCurrent
-                        ? .white
-                        : cached
-                            ? Color(red: 1.0, green: 0.85,
-                                    blue: 0.62)
-                            : liked
-                                ? Color(red: 1.0, green: 0.78,
-                                        blue: 0.80)
-                                : Color(red: 0.88, green: 0.92,
-                                        blue: 1.0)
-                    let radius: CGFloat = isCurrent
-                        ? 4.6 : item.videoID == nil ? 3.4 : 2.6
-                    let glow = CGRect(
-                        x: pos.x - radius * 3.2,
-                        y: pos.y - radius * 3.2,
-                        width: radius * 6.4,
-                        height: radius * 6.4)
-                    context.fill(
-                        Path(ellipseIn: glow),
-                        with: .color(color.opacity(
-                            isCurrent ? 0.34 : 0.16)))
-                    let rect = CGRect(
-                        x: pos.x - radius, y: pos.y - radius,
-                        width: radius * 2, height: radius * 2)
-                    context.fill(Path(ellipseIn: rect),
-                                 with: .color(color))
-                    if isCurrent {
-                        // 最輝星だけ回折スパイク
-                        for angle in [0.0, Double.pi / 2] {
-                            var ray = Path()
-                            ray.move(to: CGPoint(
-                                x: pos.x - cos(angle) * 17,
-                                y: pos.y - sin(angle) * 17))
-                            ray.addLine(to: CGPoint(
-                                x: pos.x + cos(angle) * 17,
-                                y: pos.y + sin(angle) * 17))
-                            context.stroke(
-                                ray,
-                                with: .color(Color.white
-                                    .opacity(0.55)),
-                                lineWidth: 1)
-                        }
-                    }
-                }
+                drawTrackStars(context: &context, slice: slice,
+                               center: center, size: size)
             }
             .allowsHitTesting(false)
             ForEach(Array(slice.enumerated()),
@@ -1804,6 +1795,89 @@ struct SolarSystemView: View {
                            count: layerCount,
                            size: size) { trackLayer = $0 }
             }
+        }
+    }
+
+    /// 曲の星の色（再生中=白、キャッシュ済み=暖色、
+    /// いいね=僅かに赤み、それ以外=青白）
+    private func trackStarColor(isCurrent: Bool,
+                                cached: Bool,
+                                liked: Bool) -> Color {
+        if isCurrent { return .white }
+        if cached {
+            return Color(red: 1.0, green: 0.85, blue: 0.62)
+        }
+        if liked {
+            return Color(red: 1.0, green: 0.78, blue: 0.80)
+        }
+        return Color(red: 0.88, green: 0.92, blue: 1.0)
+    }
+
+    /// 曲の星とグローの描画。最輝星（再生中）だけ
+    /// 回折スパイクを付ける
+    private func drawTrackStars(
+        context: inout GraphicsContext,
+        slice: [MusicItem], center: CGPoint,
+        size: CGSize) {
+        for (index, item) in slice.enumerated() {
+            let pos: CGPoint = starPosition(index: index,
+                                            center: center,
+                                            size: size)
+            let isCurrent: Bool = item.videoID != nil
+                && item.videoID == track?.id
+            let cached: Bool = item.videoID.map {
+                musicCache.isCached($0)
+            } ?? false
+            let liked: Bool = item.videoID.map {
+                queueState.likedIDs.contains($0)
+            } ?? false
+            let color: Color = trackStarColor(
+                isCurrent: isCurrent, cached: cached,
+                liked: liked)
+            let radius: CGFloat
+            if isCurrent {
+                radius = 4.6
+            } else if item.videoID == nil {
+                radius = 3.4
+            } else {
+                radius = 2.6
+            }
+            let glowRadius: CGFloat = radius * 3.2
+            let glow = CGRect(x: pos.x - glowRadius,
+                              y: pos.y - glowRadius,
+                              width: glowRadius * 2,
+                              height: glowRadius * 2)
+            let glowOpacity: Double = isCurrent ? 0.34 : 0.16
+            context.fill(
+                Path(ellipseIn: glow),
+                with: .color(color.opacity(glowOpacity)))
+            let rect = CGRect(x: pos.x - radius,
+                              y: pos.y - radius,
+                              width: radius * 2,
+                              height: radius * 2)
+            context.fill(Path(ellipseIn: rect),
+                         with: .color(color))
+            if isCurrent {
+                drawDiffractionSpikes(context: &context,
+                                      pos: pos)
+            }
+        }
+    }
+
+    /// 最輝星の回折スパイク（十字）
+    private func drawDiffractionSpikes(
+        context: inout GraphicsContext, pos: CGPoint) {
+        let color = Color.white.opacity(0.55)
+        for angle in [0.0, Double.pi / 2] {
+            let dx: CGFloat = cos(angle) * 17
+            let dy: CGFloat = sin(angle) * 17
+            var ray = Path()
+            ray.move(to: CGPoint(x: pos.x - dx,
+                                 y: pos.y - dy))
+            ray.addLine(to: CGPoint(x: pos.x + dx,
+                                    y: pos.y + dy))
+            context.stroke(ray, with: .color(color),
+                           lineWidth: 1)
         }
     }
 
