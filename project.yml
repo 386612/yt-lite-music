@@ -14,9 +14,7 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
 targets:
   # Music専用版。通常版（386612/yt-lite）とは別リポジトリで
-  # 別々に編集・ビルドする。ソースは通常版と共通の名残で
-  # 動画系コードも含むが、MUSIC_ONLY付きでコンパイルし
-  # 常時Music表示にする。bundle ID・App Group・
+  # 別々に編集・ビルドする。bundle ID・App Group・
   # URLスキームは通常版と分けて共存できる
   YTLiteMusic:
     type: application
@@ -25,9 +23,7 @@ targets:
       - path: YTLite
         excludes:
           - Info.plist
-          - Info-Music.plist
           - YTLite.entitlements
-          - YTLiteMusic.entitlements
     dependencies:
       - target: YTLiteMusicWidget
         embed: true
@@ -35,9 +31,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.386612.ytlite.music
         PRODUCT_NAME: YTLiteMusic
-        INFOPLIST_FILE: YTLite/Info-Music.plist
+        INFOPLIST_FILE: YTLite/Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: YTLite/YTLiteMusic.entitlements
+        CODE_SIGN_ENTITLEMENTS: YTLite/YTLite.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
         ENABLE_PREVIEWS: NO
@@ -59,7 +55,6 @@ targets:
         excludes:
           - Info.plist
           - YTLiteWidget.entitlements
-          - YTLiteMusicWidget.entitlements
       - path: YTLite/MusicWidgetShared.swift
     settings:
       base:
@@ -67,7 +62,7 @@ targets:
         PRODUCT_NAME: YTLiteMusicWidget
         INFOPLIST_FILE: YTLiteWidget/Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: YTLiteWidget/YTLiteMusicWidget.entitlements
+        CODE_SIGN_ENTITLEMENTS: YTLiteWidget/YTLiteWidget.entitlements
         ENABLE_PREVIEWS: NO
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES

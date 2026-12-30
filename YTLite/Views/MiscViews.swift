@@ -5829,21 +5829,21 @@ struct SettingsSheetView: View {
             if updateAvailable {
                 Button(L("リリースページを開く")) {
                     if let url = URL(string:
-                        "https://github.com/386612/yt-lite/releases/tag/\(AppVariant.releaseTag)") {
+                        "https://github.com/386612/yt-lite-music/releases/tag/\(AppVariant.releaseTag)") {
                         openURL(url)
                     }
                 }
             }
             Button {
                 if let url = URL(string:
-                    "https://github.com/386612/yt-lite") {
+                    "https://github.com/386612/yt-lite-music") {
                     openURL(url)
                 }
             } label: {
                 HStack {
                     Text(verbatim: L("リポジトリ"))
                     Spacer()
-                    Text(verbatim: "github.com/386612/yt-lite")
+                    Text(verbatim: "github.com/386612/yt-lite-music")
                         .font(.caption)
                         .foregroundColor(.gray)
                     Image(systemName: "arrow.up.right.square")
@@ -5870,7 +5870,7 @@ struct SettingsSheetView: View {
         Task { @MainActor in
             defer { updateChecking = false }
             guard let url = URL(string:
-                "https://github.com/386612/yt-lite/releases/download/\(AppVariant.releaseTag)/apps.json")
+                "https://github.com/386612/yt-lite-music/releases/download/\(AppVariant.releaseTag)/apps.json")
             else {
                 updateMessage = L("更新を確認できませんでした。")
                 return

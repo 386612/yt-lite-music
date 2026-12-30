@@ -6,7 +6,7 @@
 	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.com.386612.ytlite</string>
+		<string>group.com.386612.ytlite.music</string>
 	</array>
 </dict>
 </plist>

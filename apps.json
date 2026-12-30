@@ -1,7 +1,7 @@
 {
   "name": "YTLite Music",
   "identifier": "com.386612.ytlite.music.source",
-  "sourceURL": "https://github.com/386612/yt-lite/releases/download/ytlite-music-latest/apps.json",
+  "sourceURL": "https://github.com/386612/yt-lite-music/releases/download/ytlite-music-latest/apps.json",
   "apps": [
     {
       "name": "YTLite Music",
@@ -19,7 +19,7 @@
           "buildVersion": "290",
           "date": "2026-12-22T17:14:11Z",
           "localizedDescription": "通常動画除外・Music再生前発行待ち・プレイリスト続き取得・トークン共通化",
-          "downloadURL": "https://github.com/386612/yt-lite/releases/download/ytlite-music-latest/YTLiteMusic.ipa",
+          "downloadURL": "https://github.com/386612/yt-lite-music/releases/download/ytlite-music-latest/YTLiteMusic.ipa",
           "size": 2626822,
           "minOSVersion": "18.0"
         }
@@ -27,7 +27,7 @@
       "version": "0.4.0",
       "versionDate": "2026-12-22T17:14:11Z",
       "versionDescription": "通常動画除外・Music再生前発行待ち・プレイリスト続き取得・トークン共通化",
-      "downloadURL": "https://github.com/386612/yt-lite/releases/download/ytlite-music-latest/YTLiteMusic.ipa",
+      "downloadURL": "https://github.com/386612/yt-lite-music/releases/download/ytlite-music-latest/YTLiteMusic.ipa",
       "size": 2626822,
       "appPermissions": {
         "entitlements": [

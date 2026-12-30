@@ -135,10 +135,10 @@ jobs:
           # 埋め込み、インストール時に利用者の証明書で再署名させる。
           # stripの後・zipの前に、内側（appex）→外側（本体）の順で行う
           codesign --force --sign - \
-            --entitlements YTLiteWidget/YTLiteMusicWidget.entitlements \
+            --entitlements YTLiteWidget/YTLiteWidget.entitlements \
             Payload/YTLiteMusic.app/PlugIns/YTLiteMusicWidget.appex
           codesign --force --sign - \
-            --entitlements YTLite/YTLiteMusic.entitlements \
+            --entitlements YTLite/YTLite.entitlements \
             Payload/YTLiteMusic.app
           # 両方にApp Groupが入っていることを確認し、無ければ失敗させる
           for TARGET in Payload/YTLiteMusic.app/PlugIns/YTLiteMusicWidget.appex Payload/YTLiteMusic.app; do
@@ -152,7 +152,7 @@ jobs:
 
       # SideStore/AltStore用ソース（apps.json）もここで生成し、
       # IPAと一緒に固定リリースへ上書きする。ソースURLは
-      # https://github.com/386612/yt-lite/releases/download/ytlite-music-latest/apps.json
+      # https://github.com/386612/yt-lite-music/releases/download/ytlite-music-latest/apps.json
       # で、リポジトリへコミットしなくても毎ビルド最新になる
       - name: Publish to fixed release (overwrite)
         env:

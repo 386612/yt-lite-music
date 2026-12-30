@@ -8,15 +8,15 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.386612.ytlite</string>
+			<string>com.386612.ytlite.music</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>ytlite</string>
+				<string>ytlitemusic</string>
 			</array>
 		</dict>
 	</array>
 	<key>CFBundleDisplayName</key>
-	<string>YTLite</string>
+	<string>YTLite Music</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -37,15 +37,15 @@
 	<array>
 		<dict>
 			<key>INAlternativeAppName</key>
-			<string>ワイティーライト</string>
+			<string>ワイティーライトミュージック</string>
 			<key>INAlternativeAppNamePronunciationHint</key>
-			<string>ワイティーライト</string>
+			<string>ワイティーライトミュージック</string>
 		</dict>
 		<dict>
 			<key>INAlternativeAppName</key>
-			<string>YTライト</string>
+			<string>YTライトミュージック</string>
 			<key>INAlternativeAppNamePronunciationHint</key>
-			<string>ワイティーライト</string>
+			<string>ワイティーライトミュージック</string>
 		</dict>
 	</array>
 	<key>LSRequiresIPhoneOS</key>
