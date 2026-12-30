@@ -226,9 +226,7 @@ jobs:
                       "appPermissions": {
                           "entitlements": ["com.apple.developer.siri"],
                           "privacy": {
-                              "NSMicrophoneUsageDescription": "音声検索にマイクを使用します。",
                               "NSSiriUsageDescription": "SiriからMusicの再生操作に使用します。",
-                              "NSSpeechRecognitionUsageDescription": "音声検索の文字起こしに使用します。",
                           },
                       },
                   }],
