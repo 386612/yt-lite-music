@@ -31,12 +31,12 @@ final class SpaceSceneState {
     /// 設定される）。表示色はdraw側で滑らかに寄せる
     // 既定色も実在の星雲寄り（酸素の青緑／水素の赤／
     // 深宇宙の青）。彩度は天体写真らしく控えめに
-    private var targetA = SIMD3<Float>(0.16, 0.42, 0.62)
-    private var targetB = SIMD3<Float>(0.62, 0.20, 0.16)
-    private var targetC = SIMD3<Float>(0.05, 0.10, 0.30)
-    private var displayedA = SIMD3<Float>(0.16, 0.42, 0.62)
-    private var displayedB = SIMD3<Float>(0.62, 0.20, 0.16)
-    private var displayedC = SIMD3<Float>(0.05, 0.10, 0.30)
+    private var targetA = SIMD3<Float>(0.07, 0.18, 0.28)
+    private var targetB = SIMD3<Float>(0.28, 0.09, 0.07)
+    private var targetC = SIMD3<Float>(0.015, 0.035, 0.10)
+    private var displayedA = SIMD3<Float>(0.07, 0.18, 0.28)
+    private var displayedB = SIMD3<Float>(0.28, 0.09, 0.07)
+    private var displayedC = SIMD3<Float>(0.015, 0.035, 0.10)
 
     private var elapsed: Float = 0
     private var lastFrameTime: CFTimeInterval?
@@ -88,9 +88,9 @@ final class SpaceSceneState {
     /// 既定の青緑／赤／青に戻す
     func setPalette(_ palette: [Double]?) {
         guard let palette, palette.count == 6 else {
-            targetA = SIMD3(0.16, 0.42, 0.62)
-            targetB = SIMD3(0.62, 0.20, 0.16)
-            targetC = SIMD3(0.05, 0.10, 0.30)
+            targetA = SIMD3(0.07, 0.18, 0.28)
+            targetB = SIMD3(0.28, 0.09, 0.07)
+            targetC = SIMD3(0.015, 0.035, 0.10)
             return
         }
         // 実在の星雲色のアンカー（Hα／OIII／反射星雲）
@@ -102,19 +102,19 @@ final class SpaceSceneState {
         func nebula(_ r: Double, _ g: Double, _ b: Double,
                     targetMax: Float) -> SIMD3<Float> {
             var color = SIMD3<Float>(Float(r), Float(g), Float(b))
-            // 彩度は少しだけ持ち上げる（天体写真の
-            // 星雲は思ったより淡い）
+            // 彩度は落とす（天体写真の星雲は思ったより
+            // 淡く、明るい色の霧にはならない）
             let mean = (color.x + color.y + color.z) / 3
             color = SIMD3(mean, mean, mean)
-                + (color - SIMD3(mean, mean, mean)) * 1.15
+                + (color - SIMD3(mean, mean, mean)) * 0.72
             let newMax = max(color.x, max(color.y, color.z))
             if newMax > 0.01 {
                 color *= targetMax / newMax
             } else {
                 // モノクロのアートワークは青灰の星雲にする
-                color = SIMD3(0.30, 0.38, 0.58) * targetMax
+                color = SIMD3(0.22, 0.30, 0.46) * targetMax
             }
-            // 最も近い星雲色へ38%寄せる（色相の
+            // 最も近い星雲色へ55%寄せる（色相の
             // ファンタジー感を消し、曲の色味は残す）
             let length = simd_length(color)
             if length > 0.01 {
@@ -130,15 +130,15 @@ final class SpaceSceneState {
                         best = anchor
                     }
                 }
-                color += (best * targetMax - color) * 0.38
+                color += (best * targetMax - color) * 0.55
             }
             return simd_clamp(color, SIMD3(0, 0, 0),
                               SIMD3(1, 1, 1))
         }
         targetA = nebula(palette[0], palette[1], palette[2],
-                         targetMax: 0.72)
+                         targetMax: 0.40)
         targetB = nebula(palette[3], palette[4], palette[5],
-                         targetMax: 0.64)
+                         targetMax: 0.34)
         // 2色が近すぎる時はBを色相方向へずらして単調さを避ける
         if simd_distance(targetA, targetB) < 0.25 {
             targetB = simd_clamp(
@@ -340,9 +340,9 @@ struct SpaceBackgroundView: UIViewRepresentable {
         view.preferredFramesPerSecond = fps
         view.isPaused = !isActive
         // 描画解像度は画面の半分（画素数は1/4）。
-        // 星雲は柔らかい絵で、星の芯もネイティブで
-        // 約10px幅あるため、半分でも拡大表示でほぼ
-        // 同じに見える。全画面フラグメントの計算量が
+        // 星雲は柔らかい絵で、星の芯はシェーダー側で
+        // 細く硬くしてあるため、半分でもボケて
+        // 見えない。全画面フラグメントの計算量が
         // 1/4になり、通常操作・シート表示の引っかかり
         // （GPU飽和）が大きく減る
         view.contentScaleFactor = UIScreen.main.scale * 0.5
@@ -585,26 +585,29 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
         // 星から遠いピクセルは光がほぼ0（ハローは
         // exp(-0.48*14)≈0.001）。回折スパイクのある
         // 明るい星だけは先端まで計算する
-        if (dist > 0.48 && !(spikes && h > 0.985)) {
+        if (dist > 0.30 && !(spikes && h > 0.985)) {
             return float3(0.0);
         }
         float twinkle = 0.94 + 0.06 * sin(time * (1.5 + h * 3.0)
                                           + h * 43.7);
         twinkle *= 1.0 + treble * 0.35;
-        // 等級分布は急峻に（h^10）。淡い星の床を少し
-        // 残し、明るい星だけが際立つ
+        // 等級分布は急峻に（h^10）。淡い星の床は
+        // ごく僅かにし、明るい星だけが際立つ。
+        // 芯は半分解像度でもボケて見えないよう
+        // 細く硬くし、ピークで明るさを補う。
+        // ハローは実写の星像らしく弱く狭く
         float h2 = h * h;
         float h4 = h2 * h2;
-        float magnitude = 0.05 + h4 * h4 * h2 * 1.9;
-        float core = exp(-dist * dist * 260.0) * 1.5;
-        float halo = exp(-dist * 18.0) * 0.10;
+        float magnitude = 0.015 + h4 * h4 * h2 * 1.7;
+        float core = exp(-dist * dist * 2400.0) * 2.4;
+        float halo = exp(-dist * 60.0) * 0.030;
         float light = (core + halo) * magnitude * twinkle;
         if (spikes && h > 0.985) {
-            float spikeX = exp(-abs(d.y) * 150.0)
-                * exp(-abs(d.x) * 11.0);
-            float spikeY = exp(-abs(d.x) * 150.0)
-                * exp(-abs(d.y) * 11.0);
-            light += (spikeX + spikeY) * 0.26 * twinkle;
+            float spikeX = exp(-abs(d.y) * 460.0)
+                * exp(-abs(d.x) * 18.0);
+            float spikeY = exp(-abs(d.x) * 460.0)
+                * exp(-abs(d.y) * 18.0);
+            light += (spikeX + spikeY) * 0.16 * twinkle;
         }
         // 色温度: 大多数はほぼ白、青白と暖色は少数で
         // 彩度も控えめ（実在の星の見え方）
@@ -656,7 +659,7 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
         // 低音で星雲がわずかに膨らむ。カメラ移動では
         // 星雲は遠景として僅かにだけずれ、ズームでも
         // ほとんど拡大しない（無限遠の背景のため）
-        float2 nebulaP = p * (1.55 - bass * 0.10)
+        float2 nebulaP = p * (2.05 - bass * 0.10)
             * exp(zoomLog * 0.05)
             + float2(camera.x, -camera.y) * 0.012;
         float drift = time * 0.008;
@@ -667,8 +670,8 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
                             + float2(-drift * 1.4, drift), 4);
         float detail = fbm(nebulaP * 2.6 - warp * 1.6
                            + float2(3.7, 9.2) + drift * 2.0, 4);
-        float clouds = smoothstep(0.32, 0.92, density);
-        float wisps = smoothstep(0.45, 0.95, detail);
+        float clouds = smoothstep(0.42, 0.95, density);
+        float wisps = smoothstep(0.52, 0.97, detail);
 
         // 天の川の帯。斜めに横切る星密度の勾配で、
         // 帯の中は未分解の星の淡い光と星の密集、
@@ -681,16 +684,16 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
         // 星雲は暗い宇宙に薄く漂う程度に（実写の
         // 星雲は背景の大半が黒）。芯の発光も控えめに
         float3 color = float3(0.004, 0.005, 0.012);
-        color += u.colorC.rgb * clouds * 0.34;
-        color += u.colorA.rgb * clouds * clouds * 0.50;
+        color += u.colorC.rgb * clouds * 0.12;
+        color += u.colorA.rgb * clouds * clouds * 0.18;
         color += u.colorB.rgb * wisps * wisps * wisps
-            * clouds * 0.62;
+            * clouds * 0.22;
         float coreGlow = clouds * wisps;
         color += (u.colorA.rgb + u.colorB.rgb) * 0.5
-            * coreGlow * coreGlow * coreGlow * 0.70;
+            * coreGlow * coreGlow * coreGlow * 0.24;
         // 帯の中の未分解の星明かり（青白く淡い）
         color += float3(0.55, 0.62, 0.78) * band
-            * (0.020 + wisps * 0.045);
+            * (0.008 + wisps * 0.018);
         // 暗黒星雲のダストレーーン。星雲だけでなく
         // 背後の星も遮る（実写の暗黒帯の見え方）
         float dust = fbm(nebulaP * 1.8 + warp * 2.6
@@ -698,7 +701,7 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
         float dustShade = smoothstep(0.48, 0.82, dust);
         color *= 1.0 - dustShade * 0.62;
         // 低音の脈動とビートの閃光（控えめに）
-        color *= 1.0 + bass * 0.28 + beat * 0.10;
+        color *= 1.0 + bass * 0.12 + beat * 0.04;
 
         // 星（奥行き3層、ゆっくり流れる視差）。
         // 帯の中ほど密に、ダストレーーンの背後では
@@ -714,17 +717,17 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
                            + flow * 0.4 + camShift * 0.020,
                            26.0, time,
                            treble, 3.1, false,
-                           0.38 + band * 0.62) * 0.50;
+                           0.38 + band * 0.62) * 0.42;
         stars += starLayer(p * exp(zoomLog * 0.09)
                            + flow * 0.8 + camShift * 0.045,
                            15.0, time,
                            treble, 7.7, false,
-                           0.55 + band * 0.45) * 0.80;
+                           0.55 + band * 0.45) * 0.68;
         stars += starLayer(p * exp(zoomLog * 0.14)
                            + flow * 1.5 + camShift * 0.085,
                            8.0, time,
                            treble, 13.3, true,
-                           0.80 + band * 0.20) * 1.15;
+                           0.80 + band * 0.20) * 0.95;
         color += stars * starShade;
 
         // 流れ星
