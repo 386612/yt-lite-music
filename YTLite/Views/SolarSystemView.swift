@@ -247,10 +247,12 @@ struct SolarSystemView: View {
                 center: CGPoint(
                     x: flight.startCenter.x
                         + (target.center.x
-                           - flight.startCenter.x) * eased,
+                           - flight.startCenter.x)
+                            * CGFloat(eased),
                     y: flight.startCenter.y
                         + (target.center.y
-                           - flight.startCenter.y) * eased),
+                           - flight.startCenter.y)
+                            * CGFloat(eased)),
                 zoom: exp(log(flight.startZoom)
                           + (log(target.zoom)
                              - log(flight.startZoom)) * eased))
@@ -602,7 +604,7 @@ struct SolarSystemView: View {
     // MARK: - 太陽（再生中の曲）
 
     private func sunDiameter(zoom: Double) -> CGFloat {
-        min(150, max(34, 54 * pow(zoom, 0.35)))
+        CGFloat(min(150, max(34, 54 * pow(zoom, 0.35))))
     }
 
     private func sunView(date: Date, camera: Camera,
@@ -694,8 +696,8 @@ struct SolarSystemView: View {
         // 直径比は実物通り。絶対サイズは全体表示で
         // 地球が小さな点になる倍率にし、ズームでは
         // 視野に合わせて緩やかに育てる
-        max(3, 8.5 * spec.diameterRatio * pow(zoom, 0.8)
-            * depth)
+        CGFloat(max(3, 8.5 * spec.diameterRatio
+                    * pow(zoom, 0.8) * depth))
     }
 
     private func planetView(_ spec: PlanetSpec, date: Date,
@@ -828,7 +830,8 @@ struct SolarSystemView: View {
             : 1.12 - progress * 1.24
         let y = 0.20 + progress * 0.30
             - sin(progress * Double.pi) * 0.05
-        return CGPoint(x: x * size.width, y: y * size.height)
+        return CGPoint(x: CGFloat(x) * size.width,
+                       y: CGFloat(y) * size.height)
     }
 
     @ViewBuilder
@@ -851,14 +854,14 @@ struct SolarSystemView: View {
                             let t1 = Double(segment + 1) / 14
                             let p0 = CGPoint(
                                 x: pos.x + (tailPos.x - pos.x)
-                                    * t0,
+                                    * CGFloat(t0),
                                 y: pos.y + (tailPos.y - pos.y)
-                                    * t0)
+                                    * CGFloat(t0))
                             let p1 = CGPoint(
                                 x: pos.x + (tailPos.x - pos.x)
-                                    * t1,
+                                    * CGFloat(t1),
                                 y: pos.y + (tailPos.y - pos.y)
-                                    * t1)
+                                    * CGFloat(t1))
                             var path = Path()
                             path.move(to: p0)
                             path.addLine(to: p1)
@@ -866,7 +869,7 @@ struct SolarSystemView: View {
                                 path,
                                 with: .color(glowColor.opacity(
                                     0.55 * (1 - t0))),
-                                lineWidth: 5 * (1 - t0) + 0.6)
+                                lineWidth: CGFloat(5 * (1 - t0) + 0.6))
                         }
                     }
                     .allowsHitTesting(false)
@@ -1292,14 +1295,14 @@ struct SolarSystemView: View {
                 guard let startZoom = pinchStartZoom else {
                     return
                 }
-                let newZoom = min(max(startZoom * value,
+                let newZoom = min(max(startZoom * Double(value),
                                       0.55), 14)
                 let now = Date()
                 let dt = max(now.timeIntervalSince(
                     pinchLastAt), 0.001)
                 if value > 0, pinchLastValue > 0 {
-                    zoomVelocity = log(value / pinchLastValue)
-                        / dt
+                    zoomVelocity = Double(
+                        log(value / pinchLastValue)) / dt
                 }
                 pinchLastValue = value
                 pinchLastAt = now
@@ -1313,7 +1316,7 @@ struct SolarSystemView: View {
                     if newZoom < focusZoom * 0.55 {
                         detachFromFocus()
                         camZoom = newZoom
-                        pinchStartZoom = newZoom / value
+                        pinchStartZoom = newZoom / Double(value)
                     }
                 } else {
                     camZoom = newZoom
@@ -1364,9 +1367,9 @@ struct SolarSystemView: View {
             return
         }
         if hypot(panVelocity.dx, panVelocity.dy) > 0.001 {
-            camCenter.x += panVelocity.dx * dt
-            camCenter.y += panVelocity.dy * dt
-            let decay = exp(-dt * 1.6)
+            camCenter.x += panVelocity.dx * CGFloat(dt)
+            camCenter.y += panVelocity.dy * CGFloat(dt)
+            let decay = CGFloat(exp(-dt * 1.6))
             panVelocity.dx *= decay
             panVelocity.dy *= decay
         }
@@ -1412,8 +1415,7 @@ struct SolarSystemView: View {
     /// 頻度（横切り8秒、間隔16〜30秒）で流す。
     /// データが無い時・Reduce Motion時は出さない
     private func updateComet(date: Date) {
-        if let cometItem {
-            _ = cometItem
+        if cometItem != nil {
             if date.timeIntervalSince(cometStart) > 8 {
                 self.cometItem = nil
                 nextCometAt = date.addingTimeInterval(
