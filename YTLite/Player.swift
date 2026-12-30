@@ -18,28 +18,6 @@ final class PlaybackClock: ObservableObject {
     @Published var liveBehind: Double? = nil
 }
 
-/// シークバーのドラッグ中位置だけを持つ小さな購読単位。
-/// PlayerViewの@Stateに置くとドラッグのたびにプレーヤー全体
-/// （ガラス・ジェスチャー層・オーバーレイ）が再評価され、
-/// 指への追従自体が重くなるため、シークバーと時間表示だけが
-/// これを購読する（PlaybackClockと同じ分離）。
-/// PlayerView側は@Stateで参照だけ保持し購読しない。
-/// 触るのはドラッグ処理と表示だけ（メインスレッド）なので
-/// @MainActorは付けない（Viewの初期化から作るため）
-final class ScrubState: ObservableObject {
-    @Published var value: Double = 0
-}
-
-/// 現在の字幕行だけを持つ小さな購読単位。PlayerControllerの
-/// @Publishedに置くと字幕が切り替わるたびにコントローラー
-/// 購読者全員（プレーヤー全体・ミニプレーヤー・動画ページ）が
-/// 再評価されるため、字幕オーバーレイだけがこれを購読する
-/// （PlaybackClock／ScrubStateと同じ分離）
-@MainActor
-final class CaptionState: ObservableObject {
-    @Published var text: String? = nil
-}
-
 /// AVPlayer の薄いラッパー。再生URL解決（InnerTube）から再生まで。
 @MainActor
 final class PlayerController: ObservableObject {
@@ -127,21 +105,9 @@ final class PlayerController: ObservableObject {
     /// 解決からやり直す判定に使う
     private var allAttemptsFailed = false
     private var candidatesResolvedAt: Date? = nil
-    private var boosting = false
-    private var boostWasPlaying = false
     @Published var selectedQualityHeight: Int? =
         Settings.defaultQualityHeight > 0 ? Settings.defaultQualityHeight : nil
-    /// SponsorBlockのスキップ通知（表示用、数秒で消える）
-    @Published var skipNotice: String? = nil
-    /// SponsorBlock対象か（ショート側はOFFにする）
-    var sponsorBlockEnabled = true
-    private var sponsorSegments: [SponsorBlock.Segment] = []
-    private var skipNoticeTask: Task<Void, Never>? = nil
-    /// 候補準備タイムアウト。保持して候補切替・ready・
-    /// 停止で取り消す（候補ごとにsleepタスクが積み上がらない）
     private var candidateTimeoutTask: Task<Void, Never>? = nil
-    private var sponsorBlockTask: Task<Void, Never>? = nil
-    private var captionTask: Task<Void, Never>? = nil
     private var delayedPlayTask: Task<Void, Never>? = nil
     private var mediaResetTask: Task<Void, Never>? = nil
     private var audioTracksTask: Task<Void, Never>? = nil
@@ -155,11 +121,6 @@ final class PlayerController: ObservableObject {
             await self?.refreshAudioTracks()
         }
     }
-    @Published var captionTracks: [InnerTube.CaptionTrackInfo] = []
-    @Published var selectedCaptionID: String? = nil // nil=字幕OFF
-    /// HLSマスターの音声レンディション（複数音声の吹き替え等）。
-    /// AVPlayerのaudibleメディア選択グループから取るため、
-    /// マニフェストに複数音声が含まれている場合だけ2件以上になる
     struct AudioTrackOption: Identifiable, Hashable {
         var id: String
         var label: String
@@ -179,18 +140,6 @@ final class PlayerController: ObservableObject {
     /// player応答adaptiveFormatsの音声トラック表示名（言語コード別）
     private var audioTrackInfoByLanguage:
         [String: InnerTube.AudioTrackInfo] = [:]
-    let captionState = CaptionState()
-    /// 字幕行の実体はcaptionState側（購読範囲を絞るため）。
-    /// ここはコントローラー内部の読み書き用の転送だけ
-    var currentCaption: String? {
-        get { captionState.text }
-        set { captionState.text = newValue }
-    }
-    @Published var chapters: [Chapter] = []
-    @Published var ended = false
-    @Published var premiereDate: Date? = nil
-    @Published var isUpcoming = false
-    private var captionCues: [InnerTube.CaptionCue] = []
 
     /// 本線プレーヤー。クロスフェード完了時は待機側
     /// プレーヤーがこちらへ昇格するため差し替え可能にする
@@ -490,11 +439,6 @@ final class PlayerController: ObservableObject {
     private var reloadHandoffVideoID: String?
     /// AVFoundation -11819（メディア基盤リセット）の自動再試行回数
     private var mediaResetRetryCount = 0
-    /// 再読み込みで解決からやり直す時に引き継ぐ字幕選択。
-    /// pending=trueの間だけ有効で、id=nilは字幕OFFの保持
-    private var captionRestorePending = false
-    private var captionRestoreID: String?
-    /// 終端で頭に戻して再生し直す（ショート用）
     var loopEnabled = false
     private weak var readyHandledItem: AVPlayerItem?
     private weak var failedHandledItem: AVPlayerItem?
@@ -653,7 +597,7 @@ final class PlayerController: ObservableObject {
     /// 直接取得のままにする
     private func excludesHDRVariants(
         _ candidate: InnerTube.StreamCandidate) -> Bool {
-        !hdrEnabled && sponsorBlockEnabled
+        !hdrEnabled && !currentAudioOnly
             && !candidate.audioOnlyFormat
             && !candidate.isFilteredHLS
             && (candidate.url.path.contains("manifest")
@@ -1042,12 +986,6 @@ final class PlayerController: ObservableObject {
                        || !item.isPlaybackBufferEmpty {
                     self.player.playImmediately(atRate: self.effectiveRate)
                 }
-                self.updateCaption(at: self.currentTime)
-                // シーク実行中の旧位置でスポンサー判定すると
-                // 飛ばし直しが重なるため、完了後だけ判定する
-                if playing, self.pendingSeekTarget == nil {
-                    self.skipSponsorIfNeeded(at: now)
-                }
             }
         }
     }
@@ -1294,12 +1232,6 @@ final class PlayerController: ObservableObject {
         let resumeOverride = handoffApplies
             ? reloadResumeTime : nil
         reloadResumeTime = nil
-        let captionRestore: (pending: Bool, id: String?) =
-            handoffApplies
-            ? (captionRestorePending, captionRestoreID)
-            : (false, nil)
-        captionRestorePending = false
-        captionRestoreID = nil
         let audioTrackRestore = handoffApplies
             ? audioTrackRestoreID : nil
         audioTrackRestoreID = nil
@@ -1318,8 +1250,6 @@ final class PlayerController: ObservableObject {
         loadTask = nil
         candidateTimeoutTask?.cancel()
         candidateTimeoutTask = nil
-        sponsorBlockTask?.cancel()
-        sponsorBlockTask = nil
         captionTask?.cancel()
         captionTask = nil
         delayedPlayTask?.cancel()
@@ -1338,8 +1268,6 @@ final class PlayerController: ObservableObject {
         statusObservation?.invalidate()
         statusObservation = nil
         isPlaying = false
-        boosting = false
-        boostWasPlaying = false
         // 長押し2倍速中に切り替えた場合、effectiveRateに
         // 2.0が残ると新曲の再開処理が2倍速で始めてしまう
         effectiveRate = rate
@@ -1370,9 +1298,6 @@ final class PlayerController: ObservableObject {
         self.expectedDuration = 0
         pendingExpectedDuration = audioOnly ? expectedDuration : 0
         ended = false
-        chapters = []
-        sponsorSegments = []
-        skipNotice = nil
         // 画質は動画ごとにデフォルトへ戻す（設定のデフォルト画質）
         selectedQualityHeight = Settings.defaultQualityHeight > 0
             ? Settings.defaultQualityHeight : nil
@@ -1394,15 +1319,10 @@ final class PlayerController: ObservableObject {
         allAttemptsFailed = false
         candidatesResolvedAt = nil
         captionTracks = []
-        selectedCaptionID = nil
-        captionCues = []
-        currentCaption = nil
         resetAudioTracks()
         if let audioTrackRestore {
             preferredAudioTrackID = audioTrackRestore
         }
-        premiereDate = nil
-        isUpcoming = false
         candidates = []
         candidateIndex = 0
         loadStartedAt = Date()
@@ -1466,8 +1386,6 @@ final class PlayerController: ObservableObject {
                         .filter { !$0.languageCode.isEmpty }
                         .map { ($0.languageCode, $0) },
                     uniquingKeysWith: { first, _ in first })
-                premiereDate = info.premiereDate
-                isUpcoming = info.isUpcoming
             }
             // 視聴記録用URLはまず解決応答のものを持つ。
             // ゲスト応答分は再生開始後に認証付き応答のものへ
@@ -1480,7 +1398,7 @@ final class PlayerController: ObservableObject {
                 isPlaying = false
                 wantsToPlay = false
                 // プレミア待機中はエラーではなく待機画面を出す
-                if isUpcoming {
+                if resolution.info?.isUpcoming == true {
                     stallWatchdogTask?.cancel()
                     stallWatchdogTask = nil
                     return
@@ -1500,65 +1418,10 @@ final class PlayerController: ObservableObject {
             // 再生プランはbuildAttemptsで確定する
             // （VP9 HLS→通常候補、MusicはAAC→HLS）
             attempts = buildAttempts()
-            // まず再生開始を走らせる。字幕取得・SponsorBlockの
-            // タスク生成を先にやると、その分だけマニフェスト取得の
-            // 開始が遅れる（字幕は通信も始まる）
             startCandidate(autoplay: autoplay, generation: generation)
-            startSideTasks(resolution: resolution, videoID: videoID,
-                           audioOnly: audioOnly,
-                           captionRestore: captionRestore)
         }
     }
 
-    /// 再生開始後に走らせる字幕選択とSponsorBlock取得。
-    /// 再生開始より先にやるとマニフェスト取得と競合するため分ける
-    private func startSideTasks(
-        resolution: InnerTube.PlaybackResolution,
-        videoID: String, audioOnly: Bool,
-        captionRestore: (pending: Bool, id: String?) =
-            (false, nil)) {
-        if captionRestore.pending, !audioOnly {
-            // 再読み込み前の字幕選択（OFF含む）をそのまま戻す。
-            // デフォルトONの自動選択で上書きしない
-            let track = captionRestore.id.flatMap { id in
-                resolution.info?.captionTracks.first { $0.id == id }
-            }
-            selectCaption(track)
-        } else if let info = resolution.info, !audioOnly,
-           Settings.captionsDefault, !info.captionTracks.isEmpty {
-            // 字幕デフォルトONなら表示言語優先で自動選択
-            let preferred = Settings.isEnglish ? "en" : "ja"
-            let track = info.captionTracks.first {
-                $0.languageCode.hasPrefix(preferred)
-                    && !$0.isAutoGenerated
-            } ?? info.captionTracks.first {
-                $0.languageCode.hasPrefix(preferred)
-            } ?? info.captionTracks.first
-            if let track { selectCaption(track) }
-        }
-        if sponsorBlockEnabled {
-            sponsorBlockTask?.cancel()
-            sponsorBlockTask = Task { [weak self] in
-                // 初回セグメント取得と帯域・接続を取り合わないよう
-                // 再生が実際に始まってから取る（最大2秒待ち）。
-                // 準備完了（isLoading解除）時点では初回セグメント
-                // 取得の最中なので、そこで始めると競合する
-                for _ in 0..<20 {
-                    guard let self, self.currentVideoID == videoID else { return }
-                    // 再生がエラーで止まったら取得しない
-                    // （表示されない区間の取得で帯域を使わない）
-                    if self.errorMessage != nil { return }
-                    if self.playbackStarted { break }
-                    try? await Task.sleep(nanoseconds: 100_000_000)
-                }
-                guard let self, self.currentVideoID == videoID,
-                      self.errorMessage == nil else { return }
-                let segments = await SponsorBlock.segments(videoID: videoID)
-                guard self.currentVideoID == videoID else { return }
-                self.sponsorSegments = segments
-            }
-        }
-    }
 
     /// 候補URLで再生開始。アイテムが失敗したら次の候補へ自動で切り替える。
     private func startCandidate(autoplay: Bool, generation: Int) {
@@ -2260,25 +2123,17 @@ final class PlayerController: ObservableObject {
         }
     }
 
-    /// HDRトグルを押せるか。ショート（sponsorBlockEnabled
-    /// =false）とMusic（音声のみ）は対象外。端末がHDR表示
+    /// HDRトグルを押せるか。Music（音声のみ）は対象外。端末がHDR表示
     /// 非対応なら押せない（トグル自体は常時表示）。
     /// HDR経路はVP9 HLSだけなので、VP9のHWデコードが
     /// 使える端末で動画がHDR対応の時だけ押せる
     private func hdrIsAvailable(audioOnly: Bool) -> Bool {
-        !audioOnly && sponsorBlockEnabled
+        !audioOnly
             && AVPlayer.eligibleForHDRPlayback
-            && VideoDecoderSupport.vp9HardwareSupported
+            && false
             && qualities.contains { $0.isHDRSupported }
     }
 
-    /// 画質選択のビットレート／通信量をHDR形式の値で
-    /// 出してよいか（HDR失敗でSDRへ落ちた動画ではSDR値）。
-    /// 行の「・HDR」自体は動画のHDR対応有無で決まるため、
-    /// トグルOFFでも消えない
-    var hdrQualityLabelEnabled: Bool {
-        hdrAvailable && hdrEnabled && !vp9Failed
-    }
 
     /// 再生候補の試行順を決める材料
     private struct AttemptContext {
@@ -2297,7 +2152,7 @@ final class PlayerController: ObservableObject {
             candidates: candidates, qualities: qualities,
             selectedQualityHeight: selectedQualityHeight,
             hdrEnabled: hdrEnabled,
-            isNormalVideo: sponsorBlockEnabled,
+            isNormalVideo: !currentAudioOnly,
             audioOnly: currentAudioOnly,
             vp9Failed: vp9Failed)
     }
@@ -2335,7 +2190,7 @@ final class PlayerController: ObservableObject {
         let context = context ?? currentAttemptContext
         guard context.isNormalVideo, !context.audioOnly,
               !context.vp9Failed,
-              VideoDecoderSupport.vp9HardwareSupported
+              false
         else { return nil }
         let hdrWanted = hdrPlaybackWanted(context)
         let highWanted = (context.selectedQualityHeight ?? 0) > 1080
@@ -2449,7 +2304,6 @@ final class PlayerController: ObservableObject {
             // ダウンロード済み／Musicキャッシュ。同じファイルを
             // 新しいアイテムで開き直す（位置は後から戻すが、
             // 一時停止状態は再生開始前に渡し一瞬鳴らさない）
-            let savedChapters = chapters
             let savedDuration = duration
             let savedAudioTrackID = preferredAudioTrackID
             loadFile(url: fileURL, videoID: videoID,
@@ -2458,7 +2312,6 @@ final class PlayerController: ObservableObject {
                      autoplay: shouldPlay)
             preferredAudioTrackID = savedAudioTrackID
             scheduleRefreshAudioTracks()
-            chapters = savedChapters
             if savedDuration > 0 { duration = savedDuration }
             bufferedFraction = 0
             if position > 0 { seek(to: position) }
@@ -2505,7 +2358,6 @@ final class PlayerController: ObservableObject {
         // 先読み済み解決結果は使わず、画質・
         // チャプター・字幕・位置は引き継ぐ
         let savedQuality = selectedQualityHeight
-        let savedChapters = chapters
         let savedDuration = duration
         let cacheKey = Self.prefetchKey(videoID: videoID,
                                         audioOnly: currentAudioOnly)
@@ -2513,8 +2365,6 @@ final class PlayerController: ObservableObject {
         prefetchedAt[cacheKey] = nil
         reloadResumeTime = position > 0 ? position : nil
         reloadHandoffVideoID = videoID
-        captionRestorePending = true
-        captionRestoreID = selectedCaptionID
         audioTrackRestoreID = preferredAudioTrackID
         stallWatchdogTask?.cancel()
         stallWatchdogTask = nil
@@ -2527,7 +2377,6 @@ final class PlayerController: ObservableObject {
              audioOnly: currentAudioOnly,
              expectedDuration: expectedDuration, force: true)
         selectedQualityHeight = savedQuality
-        chapters = savedChapters
         if savedDuration > 0 { duration = savedDuration }
         bufferedFraction = 0
         currentTime = position
@@ -2617,37 +2466,6 @@ final class PlayerController: ObservableObject {
         }
     }
 
-    func selectCaption(_ track: InnerTube.CaptionTrackInfo?) {
-        selectedCaptionID = track?.id
-        captionCues = []
-        currentCaption = nil
-        captionTask?.cancel()
-        captionTask = nil
-        guard let track else { return }
-        let videoID = currentVideoID
-        captionTask = Task { [weak self] in
-            let cues = await InnerTube.captionCues(track: track)
-            // 字幕取得本体（timedtext取得・解析）は
-            // InnerTube.captionCues側で、HTTP失敗・空応答・
-            // 形状違いはここでは区別できない。結果件数と
-            // トラック種別だけ記録する
-            Diag.record(
-                Diag.subtitle,
-                cues.isEmpty
-                    ? "字幕取得: 0件（HTTP失敗/空/形状違いの"
-                        + "区別は取得側担当）"
-                        + " lang=\(track.languageCode)"
-                        + " auto=\(track.isAutoGenerated)"
-                    : "字幕取得: \(cues.count)件"
-                        + " lang=\(track.languageCode)"
-                        + " auto=\(track.isAutoGenerated)")
-            guard let self, !Task.isCancelled,
-                  currentVideoID == videoID,
-                  selectedCaptionID == track.id else { return }
-            captionCues = cues
-            updateCaption(at: currentTime)
-        }
-    }
 
     private func resetAudioTracks() {
         audioTrackOptions = []
@@ -2782,54 +2600,8 @@ final class PlayerController: ObservableObject {
         }
     }
 
-    private func updateCaption(at time: Double) {
-        guard selectedCaptionID != nil else {
-            if currentCaption != nil { currentCaption = nil }
-            return
-        }
-        // 開始時刻順なので二分探索（以前は0.25秒ごとに全件走査していた）
-        var lo = 0
-        var hi = captionCues.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if captionCues[mid].start <= time {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
-        // 重なりがある場合に備え、少しだけ遡って有効なものを探す
-        var index = lo - 1
-        var steps = 0
-        while index > 0, time >= captionCues[index].end, steps < 8 {
-            index -= 1
-            steps += 1
-        }
-        let cue = index >= 0 ? captionCues[index] : nil
-        let text = (cue != nil && cue!.start <= time && time < cue!.end)
-            ? cue!.text : nil
-        if text != currentCaption {
-            currentCaption = text
-        }
-    }
 
-    var currentChapter: Chapter? {
-        chapter(at: currentTime)
-    }
 
-    func chapter(at time: Double) -> Chapter? {
-        var lo = 0
-        var hi = chapters.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if chapters[mid].start <= time {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
-        return lo > 0 ? chapters[lo - 1] : nil
-    }
 
     /// ローカルファイルの再生（ダウンロード済み動画／
     /// Musicのプレイリスト曲キャッシュ）。
@@ -2864,8 +2636,6 @@ final class PlayerController: ObservableObject {
         prefetchTask?.cancel()
         candidateTimeoutTask?.cancel()
         candidateTimeoutTask = nil
-        sponsorBlockTask?.cancel()
-        sponsorBlockTask = nil
         captionTask?.cancel()
         captionTask = nil
         delayedPlayTask?.cancel()
@@ -2880,8 +2650,6 @@ final class PlayerController: ObservableObject {
         pendingSeekTarget = nil
         cancelCoalescedSeek()
         pendingResumeTime = 0
-        boosting = false
-        boostWasPlaying = false
         effectiveRate = rate
         // 前アイテムを止め、一時停止保持なら最初から
         // 再生意図なしで開く（ready時の自動再生も効かない）
@@ -2906,8 +2674,6 @@ final class PlayerController: ObservableObject {
         // ローカルファイルに前動画の固定画質は
         // 掛けない（ファイル自体の画質で再生する）
         selectedQualityHeight = nil
-        chapters = []
-        sponsorSegments = []
         qualities = []
         // ローカルファイルにHDR候補は無い。前の動画のHDR状態が
         // 残るとトグルだけ出て切り替えても効かないため消す
@@ -2917,12 +2683,7 @@ final class PlayerController: ObservableObject {
         vp9FailureStatus = ""
         lastFailureDiagnostic = ""
         captionTracks = []
-        selectedCaptionID = nil
-        captionCues = []
-        currentCaption = nil
         resetAudioTracks()
-        premiereDate = nil
-        isUpcoming = false
         loadStartedAt = Date()
         resolveFinishedAt = nil
         readyAt = nil
@@ -3026,8 +2787,6 @@ final class PlayerController: ObservableObject {
             reloadCurrentPlayback()
             return
         }
-        boosting = false
-        boostWasPlaying = false
         wantsToPlay = true
         // 音声セッションは再生開始時に有効化する（起動時に有効化すると
         // 他アプリの音楽を止めてしまうため、App側ではカテゴリ設定のみ）。
@@ -3049,8 +2808,6 @@ final class PlayerController: ObservableObject {
     }
 
     func pause() {
-        boosting = false
-        boostWasPlaying = false
         effectiveRate = rate
         wantsToPlay = false
         seekResumeTask?.cancel()
@@ -3065,33 +2822,6 @@ final class PlayerController: ObservableObject {
         reportWatchtime(isFinal: true)
     }
 
-    /// 長押し2倍速の開始・終了。effectiveRateも合わせて更新し、
-    /// 弾幕の補間が実速度に追従できるようにする
-    func setBoosting(_ on: Bool) {
-        if on {
-            // 一時停止中は長押しで再生を始めない
-            guard wantsToPlay, !ended,
-                  player.currentItem != nil else { return }
-            boosting = true
-            boostWasPlaying = true
-            player.rate = 2.0
-            effectiveRate = 2.0
-            isPlaying = true
-        } else if boosting {
-            let restorePlaying = boostWasPlaying && wantsToPlay
-                && !ended
-            boosting = false
-            boostWasPlaying = false
-            effectiveRate = rate
-            if restorePlaying {
-                player.rate = rate
-                isPlaying = true
-            } else {
-                player.pause()
-                isPlaying = false
-            }
-        }
-    }
 
     func togglePlayPause() {
         // rateではなく意図で判定する（読み込み中・stall中はrate=0でも
@@ -3120,23 +2850,6 @@ final class PlayerController: ObservableObject {
         effectiveRate = rate
     }
 
-    /// SponsorBlock区間に入ったら末尾へ飛ばす
-    private func skipSponsorIfNeeded(at time: Double) {
-        guard sponsorBlockEnabled, !sponsorSegments.isEmpty else { return }
-        for segment in sponsorSegments
-        where time >= segment.start && time < segment.end - 0.3 {
-            // 区間内へ戻って再判定しないよう正確に飛ばす
-            seek(to: segment.end, exact: true)
-            skipNotice = Lf("%@をスキップ", "\(segment.label)")
-            skipNoticeTask?.cancel()
-            skipNoticeTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
-                guard !Task.isCancelled else { return }
-                self?.skipNotice = nil
-            }
-            return
-        }
-    }
 
     /// exact=true はフレーム正確に飛ばす（スポンサー区間の
     /// 末尾など、ずれると再判定になるもの）。通常のシークは
@@ -3309,456 +3022,14 @@ final class PlayerController: ObservableObject {
         }
     }
 
-    /// 現在の統計情報（歯車メニュー表示用、1行分）
-    struct PlaybackStat: Identifiable {
-        var label: String
-        var value: String
-        /// 同名ラベル（映像／音声トラックが複数ある場合等）でも
-        /// 重複しないID。add側で連番を付ける
-        var id: String
-    }
 
-    /// 映像の実アスペクト比（幅÷高さ）。未取得ならnil。
-    /// サムネイル下敷きを映像の範囲だけに収めるために使う：
-    /// 正方形アートワーク等の16:9でない動画で下敷きを枠全面に
-    /// 敷くと、黒帯部分にサムネイルの補完色が見え、下敷きが
-    /// 外れた瞬間に黒へ戻って一瞬色が見えていた
-    var videoAspectRatio: CGFloat? {
-        guard let size = player.currentItem?.presentationSize,
-              size.width > 0, size.height > 0 else { return nil }
-        return size.width / size.height
-    }
 
-    /// 現在アイテムの映像トラック実測（コーデック・HDR判定・
-    /// 高さ）。トラック情報が取れなければnil。候補種別だけでは
-    /// 実際の再生経路と食い違うことがある: 補助デコーダ登録後は
-    /// 従来HLS（絞り込み無しマスター）でもAVPlayerがVP9.2 HDR
-    /// variantを選び得るため、VP9 HLS候補が失敗して
-    /// 従来HLSへ落ちても実際はVP9 PQ HDRで再生されている形が
-    /// ある（統計で映像コーデックVP9・PQ HDRなのにHDR再生
-    /// オフ（SDR経路）・VP9 HLS失敗と出た実機報告）
-    private var actualVideoTrackInfo:
-        (codec: String, isHDR: Bool, height: Int?)? {
-        guard let item = player.currentItem else { return nil }
-        for track in item.tracks {
-            guard let assetTrack = track.assetTrack,
-                  assetTrack.mediaType == .video,
-                  let description = assetTrack.formatDescriptions.first
-            else { continue }
-            let formatDescription =
-                description as! CMFormatDescription
-            let transfer = CMFormatDescriptionGetExtension(
-                formatDescription,
-                extensionKey:
-                    kCMFormatDescriptionExtension_TransferFunction)
-                as? String
-            let upper = (transfer ?? "").uppercased()
-            let isHDR = upper.contains("2084") || upper.contains("PQ")
-                || upper.contains("HLG") || upper.contains("B67")
-                || assetTrack.hasMediaCharacteristic(.containsHDRVideo)
-            let height = item.presentationSize.height > 0
-                ? Int(item.presentationSize.height.rounded())
-                : (assetTrack.naturalSize.height > 0
-                   ? Int(abs(assetTrack.naturalSize.height).rounded())
-                   : nil)
-            return (Self.codecName(formatDescription), isHDR, height)
-        }
-        return nil
-    }
 
-    /// HDR再生状態を実際の映像トラックへ合わせる。
-    /// 表示用だけなので、歯車メニュー／統計の表示中だけ
-    /// 呼ぶ（再生中の定期確認はしない）。ABRでvariantが
-    /// 切り替わっても、表示中は1秒ごとの呼び出しで追従する。
-    /// トラック情報が取れない間は候補側の判定のままにする
-    func refreshHDRActiveHeightWithActualTrack() {
-        guard !currentAudioOnly,
-              let info = actualVideoTrackInfo else { return }
-        let height = info.isHDR
-            ? (info.height
-               ?? currentStreamCandidate?.vp9MaxHeight
-               ?? hdrActiveHeight)
-            : nil
-        if height != hdrActiveHeight {
-            hdrActiveHeight = height
-        }
-    }
 
-    /// 実際の再生解像度ラベル（例: 720p60、HDR再生中は
-    /// 720p60・HDR）。未取得なら空。
-    /// fpsは実際の映像トラックから取り、取れなければ同じ高さの
-    /// 画質一覧のfpsで補う（HLSではトラック情報が空のことがある）。
-    /// 「・HDR」は動画のHDR対応やトグルのON/OFFではなく、
-    /// 実際にHDR経路で再生中の時だけ付ける
-    var currentResolutionLabel: String {
-        guard let item = player.currentItem else { return "" }
-        let size = item.presentationSize
-        guard size.height > 0 else { return "" }
-        let height = Int(size.height.rounded())
-        var fps: Int?
-        for track in item.tracks {
-            guard let assetTrack = track.assetTrack,
-                  assetTrack.mediaType == .video,
-                  assetTrack.nominalFrameRate > 0 else { continue }
-            fps = Int(assetTrack.nominalFrameRate.rounded())
-            break
-        }
-        if fps == nil {
-            fps = qualities.first { $0.height == height }?.fps
-        }
-        let base: String
-        if let fps, fps > 0 {
-            base = "\(height)p\(fps)"
-        } else {
-            base = "\(height)p"
-        }
-        return hdrActiveHeight != nil ? base + "・HDR" : base
-    }
 
-    /// アプリ全体のメモリ使用量（phys_footprint、Xcodeの
-    /// メモリ表示に近い値）。取得できなければnil。
-    /// 統計表示中の1秒ごとの取得だけで、負荷はごく小さい
-    private static func memoryUsageLabel() -> String? {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(
-            MemoryLayout<task_vm_info_data_t>.size
-                / MemoryLayout<integer_t>.size)
-        let result = withUnsafeMutablePointer(to: &info) { pointer in
-            pointer.withMemoryRebound(
-                to: integer_t.self, capacity: Int(count)) { rebound in
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO),
-                          rebound, &count)
-            }
-        }
-        guard result == KERN_SUCCESS, info.phys_footprint > 0
-        else { return nil }
-        let bytes = Double(info.phys_footprint)
-        if bytes >= 1_000_000_000 {
-            return String(format: "%.2f GB", bytes / 1_000_000_000)
-        }
-        return String(format: "%.0f MB", bytes / 1_000_000)
-    }
 
-    /// 統計表示用の再生経路。解決元は候補生成時に保持した
-    /// メタ情報を使い、直接／中継はattemptの指定だけでなく
-    /// VP9 HLS・HDR variant除外で強制的に
-    /// プロキシローダー経由になる場合も中継として出す。
-    /// HLS中継でもセグメント自体はAVPlayerが直接取得する
-    /// 現仕様のため、ここでの「中継」は既存の再生開始診断と
-    /// 同じくマニフェスト等の取得経路を指す
-    private var playbackRouteLabel: String? {
-        guard currentVideoID != nil else { return nil }
-        if currentFileURL != nil {
-            return Lf("%@→ローカル",
-                      currentAudioOnly
-                        ? L("Musicキャッシュ")
-                        : L("ダウンロード済み"))
-        }
-        guard let candidate = currentStreamCandidate else {
-            return isLoading ? L("解決中") : nil
-        }
-        let source: String
-        if let routeSource = candidate.routeSource {
-            source = "\(routeSource.clientName)"
-                + "（\(routeSource.auth.label)）"
-        } else {
-            source = L("解決元不明")
-        }
-        let format: String
-        if candidate.isVP9HLS {
-            format = Lf("VP9 HLS（%@）",
-                        candidate.vp9HLSHDR == true
-                            ? "HDR" : "SDR")
-        } else {
-            switch candidate.streamKind {
-            case .some(.hls):
-                format = L("通常HLS")
-            case .some(.progressive):
-                format = L("プログレッシブ")
-            case .some(.audioOnly):
-                format = L("音声のみ")
-            case nil:
-                format = candidate.audioOnlyFormat
-                    ? L("音声のみ") : L("形式不明")
-            }
-        }
-        let proxied = currentAttemptProxied
-            || candidate.isFilteredHLS
-            || excludesHDRVariants(candidate)
-        return "\(source) → \(format)・"
-            + (proxied ? L("中継") : L("直接"))
-    }
 
-    /// 取得できる範囲の再生統計。表示中だけ1秒ごとに呼ばれる想定で、
-    /// 常時監視はしない（負荷を増やさない）
-    func playbackStats() -> [PlaybackStat] {
-        refreshHDRActiveHeightWithActualTrack()
-        var rows: [PlaybackStat] = []
-        func add(_ label: String, _ value: String?) {
-            if let value, !value.isEmpty {
-                let duplicateCount = rows.filter {
-                    $0.label == label
-                }.count
-                rows.append(PlaybackStat(
-                    label: label, value: value,
-                    id: duplicateCount == 0
-                        ? label : "\(label)#\(duplicateCount)"))
-            }
-        }
-        func bitrate(_ bps: Double) -> String? {
-            guard bps > 0, bps.isFinite else { return nil }
-            if bps >= 1_000_000 {
-                return String(format: "%.2f Mbps", bps / 1_000_000)
-            }
-            return String(format: "%.0f kbps", bps / 1_000)
-        }
-        add(L("メモリ使用量"), Self.memoryUsageLabel())
-        add(L("動画ID"), currentVideoID)
-        let state: String
-        if isLoading {
-            state = L("読み込み中")
-        } else if player.rate > 0 {
-            state = L("再生中")
-        } else if let reason = player.reasonForWaitingToPlay {
-            state = Lf("待機中（%@）", "\(reason.rawValue)")
-        } else {
-            state = L("一時停止")
-        }
-        add(L("状態"), state)
-        add(L("再生経路"), playbackRouteLabel)
-        add(L("再生位置"), Format.timeLabel(currentTime)
-            + (duration > 0 ? " / " + Format.timeLabel(duration) : ""))
-        add(L("再生速度"), String(format: L("%g倍"), rate))
-        add(L("選択画質"), selectedQualityHeight.map { height in
-            qualities.first { $0.height == height }?.label ?? "\(height)p"
-        } ?? L("自動"))
-        if audioTrackOptions.count > 1 {
-            add(L("音声トラック"),
-                audioTrackOptions.first {
-                    $0.id == selectedAudioTrackID
-                }?.label ?? "\(audioTrackOptions.count)")
-        } else if audioTrackInfoByLanguage.count > 1 {
-            // adaptiveFormatsには複数音声があるのにHLS側で
-            // 選択肢が出ていない場合の切り分け用
-            add(L("音声トラック"),
-                Lf("応答%@件／HLS選択肢%@件",
-                   "\(audioTrackInfoByLanguage.count)",
-                   "\(audioTrackOptions.count)"))
-        }
-        add(L("HDR表示対応"),
-            AVPlayer.eligibleForHDRPlayback ? L("対応") : L("非対応"))
-        // 起動時に登録した補助デコーダ込みのHWデコード対応。
-        // VP9 HDR候補が使えるかの切り分け用。対応と出ても
-        // 解像度・プロファイル次第で実際にHWで再生される
-        // とは限らない
-        add(L("VP9 HWデコード"),
-            VideoDecoderSupport.vp9HardwareSupported
-                ? L("対応") : L("非対応"))
-        // 候補種別ではなく実際の映像トラックでも判定する
-        // （従来HLSがVP9 HDR variantを掴んでいる場合に
-        // 「オフ（SDR経路）」と食い違わないように）
-        let actualTrack = actualVideoTrackInfo
-        let actualHDRHeight = actualTrack?.isHDR == true
-            ? (actualTrack?.height ?? hdrActiveHeight) : nil
-        add(L("HDR再生"),
-            (actualHDRHeight ?? hdrActiveHeight).map {
-                Lf("オン（%@p）", "\($0)")
-            } ?? (hdrAvailable
-                ? (hdrEnabled ? L("オフ（SDR経路）") : L("オフ"))
-                : L("非対応動画")))
-        // VP9 HLS経路が実際に使われているか、失敗して
-        // 従来HLSへ落ちたかを見分けるため
-        add("VP9 HLS",
-            currentStreamCandidate?.isVP9HLS == true
-                ? (currentStreamCandidate?.vp9HLSHDR == true
-                    ? L("再生中（HDR）") : L("再生中（SDR）"))
-                : (actualTrack?.codec.contains("vp09") == true
-                    ? (actualTrack?.isHDR == true
-                        ? L("再生中（従来経路・HDR）")
-                        : L("再生中（従来経路・SDR）"))
-                    : (vp9Failed ? L("失敗")
-                        : (vp9Candidate() != nil
-                            ? L("候補あり") : nil))))
-        // VP9 HLSが失敗して通常HLSへ落ちた時、取得側で
-        // 何が起きたか（HTTP 403等）を統計で見分けられる
-        // ように、失敗理由・取得状態を優先して出す
-        let failureStatuses = [
-            vp9FailureStatus.isEmpty
-                ? nil : "VP9 HLS: " + vp9FailureStatus,
-        ].compactMap { $0 }
-        let fetchStatus = !failureStatuses.isEmpty
-            ? failureStatuses.joined(separator: " / ")
-            : currentLoaderStatus
-        add(L("取得状態"),
-            lastFailureDiagnostic.isEmpty
-                || fetchStatus.contains(lastFailureDiagnostic)
-                ? fetchStatus
-                : [fetchStatus, lastFailureDiagnostic]
-                    .filter { !$0.isEmpty }
-                    .joined(separator: " / "))
-        guard let item = player.currentItem else { return rows }
-        let size = item.presentationSize
-        if size.width > 0, size.height > 0 {
-            add(L("解像度"), "\(Int(size.width.rounded()))×"
-                + "\(Int(size.height.rounded()))")
-        }
-        // トラック情報（取れる場合のみ。HLSでは空のこともある）
-        var shownVideoColor = false
-        for track in item.tracks {
-            guard let assetTrack = track.assetTrack else { continue }
-            let codec = assetTrack.formatDescriptions.first
-                .map { Self.codecName($0 as! CMFormatDescription) }
-            switch assetTrack.mediaType {
-            case .video:
-                let natural = assetTrack.naturalSize
-                if natural.width > 0 {
-                    add(L("映像トラック"), "\(Int(abs(natural.width).rounded()))×"
-                        + "\(Int(abs(natural.height).rounded()))")
-                }
-                add(L("映像コーデック"), codec)
-                if !shownVideoColor,
-                   let description = assetTrack.formatDescriptions.first {
-                    shownVideoColor = true
-                    let formatDescription =
-                        description as! CMFormatDescription
-                    func colorValue(_ key: CFString) -> String? {
-                        CMFormatDescriptionGetExtension(
-                            formatDescription, extensionKey: key)
-                            as? String
-                    }
-                    let primaries = colorValue(
-                        kCMFormatDescriptionExtension_ColorPrimaries)
-                    let transfer = colorValue(
-                        kCMFormatDescriptionExtension_TransferFunction)
-                    let matrix = colorValue(
-                        kCMFormatDescriptionExtension_YCbCrMatrix)
-                    add(L("色域（primaries）"), primaries ?? L("不明"))
-                    add(L("伝達関数"), transfer ?? L("不明"))
-                    add(L("色変換行列"), matrix ?? L("不明"))
-                    let upperTransfer = (transfer ?? "").uppercased()
-                    let judgement: String
-                    if upperTransfer.contains("2084")
-                        || upperTransfer.contains("PQ") {
-                        judgement = "PQ HDR"
-                    } else if upperTransfer.contains("HLG")
-                        || upperTransfer.contains("B67") {
-                        judgement = "HLG HDR"
-                    } else if primaries?.contains("2020") == true {
-                        judgement = "SDR（BT.2020）"
-                    } else if primaries == nil, transfer == nil {
-                        judgement = L("不明（色情報なし）")
-                    } else {
-                        judgement = "SDR"
-                    }
-                    add(L("映像HDR判定"), judgement)
-                    add(L("HDRトラック特性"),
-                        assetTrack.hasMediaCharacteristic(
-                            .containsHDRVideo) ? L("あり") : L("なし"))
-                }
-                if assetTrack.nominalFrameRate > 0 {
-                    add(L("フレームレート"),
-                        String(format: "%.0f fps",
-                               assetTrack.nominalFrameRate))
-                }
-                add(L("映像推定ビットレート"),
-                    bitrate(Double(assetTrack.estimatedDataRate)))
-            case .audio:
-                add(L("音声コーデック"), codec)
-                if let desc = assetTrack.formatDescriptions.first,
-                   let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(
-                       desc as! CMAudioFormatDescription)?.pointee {
-                    if asbd.mChannelsPerFrame > 0 {
-                        add(L("音声チャンネル"), "\(asbd.mChannelsPerFrame)ch")
-                    }
-                    if asbd.mSampleRate > 0 {
-                        add(L("サンプルレート"),
-                            String(format: "%.1f kHz",
-                                   asbd.mSampleRate / 1_000))
-                    }
-                }
-                add(L("音声推定ビットレート"),
-                    bitrate(Double(assetTrack.estimatedDataRate)))
-            default:
-                break
-            }
-        }
-        if !shownVideoColor, !currentAudioOnly {
-            add(L("映像HDR判定"), L("不明（映像トラック情報なし）"))
-        }
-        // バッファ先読み量（再生位置を含む範囲の末尾まで）
-        if let bufferedEnd = bufferedEnd(of: item, at: currentTime) {
-            let ahead = bufferedEnd - currentTime
-            if ahead.isFinite, ahead > 0 {
-                add(L("バッファ先読み"), String(format: L("%.1f秒"), ahead))
-            }
-        }
-        add(L("バッファ割合"),
-            String(format: "%.0f%%", bufferedFraction * 100))
-        // アクセスログ（実測ビットレート・転送量など）
-        if let event = item.accessLog()?.events.last {
-            add(L("ビットレート（指示）"), bitrate(event.indicatedBitrate))
-            add(L("ビットレート（実測）"), bitrate(event.observedBitrate))
-            add(L("ビットレート（平均）"),
-                bitrate(event.indicatedAverageBitrate))
-            add(L("映像ビットレート（平均）"),
-                bitrate(event.averageVideoBitrate))
-            add(L("音声ビットレート（平均）"),
-                bitrate(event.averageAudioBitrate))
-            add(L("実測ビットレート範囲"),
-                [bitrate(event.observedMinBitrate),
-                 bitrate(event.observedMaxBitrate)]
-                    .compactMap { $0 }.joined(separator: " 〜 "))
-            if event.numberOfBytesTransferred > 0 {
-                add(L("転送量"), String(
-                    format: "%.1f MB",
-                    Double(event.numberOfBytesTransferred) / 1_000_000))
-            }
-            if event.numberOfMediaRequests > 0 {
-                add(L("メディアリクエスト"), "\(event.numberOfMediaRequests)")
-            }
-            if event.startupTime > 0 {
-                add(L("開始までの時間"),
-                    String(format: L("%.2f秒"), event.startupTime))
-            }
-            if event.numberOfDroppedVideoFrames > 0 {
-                add(L("ドロップフレーム"),
-                    "\(event.numberOfDroppedVideoFrames)")
-            }
-            if event.numberOfStalls > 0 {
-                add(L("ストール回数"), Lf("%@回", "\(event.numberOfStalls)"))
-            }
-            if event.downloadOverdue > 0 {
-                add(L("ダウンロード遅延"), Lf("%@回", "\(event.downloadOverdue)"))
-            }
-            add(L("再生方式"), event.playbackType)
-            add(L("サーバー"), event.serverAddress)
-        }
-        if let error = item.errorLog()?.events.last {
-            // errorCommentは生URL（クエリにトークン・署名を
-            // 含み得る）を含むため、統計コピーに混ざらない
-            // よう短縮を通す
-            add(L("直近のエラー"),
-                Self.sanitizedErrorComment(error.errorComment)
-                    ?? "\(error.errorDomain) \(error.errorStatusCode)")
-        }
-        return rows
-    }
 
-    private static func codecName(_ desc: CMFormatDescription) -> String {
-        let code = CMFormatDescriptionGetMediaSubType(desc)
-        let chars = [24, 16, 8, 0].map {
-            Character(UnicodeScalar(UInt8((code >> $0) & 0xff)))
-        }
-        let raw = String(chars).trimmingCharacters(in: .whitespaces)
-        switch raw {
-        case "avc1": return "H.264 (avc1)"
-        case "hvc1", "hev1": return "H.265 (\(raw))"
-        case "vp09": return "VP9 (vp09)"
-        case "av01": return "AV1 (av01)"
-        case "mp4a": return "AAC (mp4a)"
-        default: return raw
-        }
-    }
 
 
     // MARK: - Musicクロスフェード＋次曲プリロード
@@ -4035,8 +3306,6 @@ final class PlayerController: ObservableObject {
         loadTask = nil
         candidateTimeoutTask?.cancel()
         candidateTimeoutTask = nil
-        sponsorBlockTask?.cancel()
-        sponsorBlockTask = nil
         captionTask?.cancel()
         captionTask = nil
         delayedPlayTask?.cancel()
@@ -4128,15 +3397,7 @@ final class PlayerController: ObservableObject {
         hdrAvailable = false
         hdrActiveHeight = nil
         vp9Failed = false
-        chapters = []
-        sponsorSegments = []
-        skipNotice = nil
-        selectedCaptionID = nil
-        captionCues = []
-        currentCaption = nil
         resetAudioTracks()
-        premiereDate = nil
-        isUpcoming = false
         expectedDuration = standby.candidate?.audioOnlyFormat
             == true
             ? (standby.candidate?.expectedDuration
@@ -4164,8 +3425,6 @@ final class PlayerController: ObservableObject {
         isBuffering = false
         errorMessage = nil
         ended = false
-        boosting = false
-        boostWasPlaying = false
         effectiveRate = rate
         // 昇格後の監視は通常経路（attach）と同等にする。
         // ストリーム曲はアイテム失敗・無進捗で次の候補へ
@@ -4296,11 +3555,8 @@ final class PlayerController: ObservableObject {
         startupCapActive = false
         skipNoticeTask?.cancel()
         skipNoticeTask = nil
-        skipNotice = nil
         candidateTimeoutTask?.cancel()
         candidateTimeoutTask = nil
-        sponsorBlockTask?.cancel()
-        sponsorBlockTask = nil
         captionTask?.cancel()
         captionTask = nil
         delayedPlayTask?.cancel()
@@ -4319,14 +3575,7 @@ final class PlayerController: ObservableObject {
         candidateIndex = 0
         currentStreamCandidate = nil
         qualities = []
-        chapters = []
-        sponsorSegments = []
         captionTracks = []
-        selectedCaptionID = nil
-        captionCues = []
-        currentCaption = nil
-        premiereDate = nil
-        isUpcoming = false
         hdrAvailable = false
         hdrActiveHeight = nil
         vp9Failed = false
@@ -4337,8 +3586,6 @@ final class PlayerController: ObservableObject {
         allAttemptsFailed = false
         candidatesResolvedAt = nil
         resetAudioTracks()
-        boosting = false
-        boostWasPlaying = false
         effectiveRate = rate
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -4360,141 +3607,6 @@ final class PlayerController: ObservableObject {
         ended = false
         errorMessage = nil
     }
-}
-
-/// インターフェースの向き制御（横全画面でアプリ本体も回転させる）。
-/// 対応向きマスクを切り替えた上で回転を要求する。マスクが横のみ／
-/// 縦のみの間は回転ロック中でもその向きになる（公式の全画面方式）。
-/// iPadは従来通り全向き許可のままにする。
-@MainActor
-enum OrientationController {
-    static var mask: UIInterfaceOrientationMask = .portrait
-
-    /// 対応向きマスクだけ切り替える（回転要求はしない）。
-    /// 動画ページ表示中は縦・横両方を許可しておき、端末を横にしたら
-    /// システムがインターフェースを回転させる（回転ロック中は回らない、
-    /// 公式方式）。その回転を検知して自動で横全画面に入る。
-    static func setMask(_ newMask: UIInterfaceOrientationMask) {
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
-        mask = newMask
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            windowScene.keyWindow?.rootViewController?
-                .setNeedsUpdateOfSupportedInterfaceOrientations()
-        }
-    }
-
-    static func apply(mask newMask: UIInterfaceOrientationMask,
-                      request: UIInterfaceOrientationMask) {
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
-        setMask(newMask)
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            windowScene.requestGeometryUpdate(
-                .iOS(interfaceOrientations: request)) { _ in }
-        }
-    }
-}
-
-/// 最小化ドラッグの進行度だけを持つ状態。指追従中は毎フレーム
-/// 変わるため、これを購読するのは外枠の変換（拡大率・位置・角丸）と
-/// ページのフェードだけに限る。プレーヤー本体やミニプレーヤーが
-/// 購読すると、ドラッグのたびにコントロールやボタンまで再評価される
-@MainActor
-final class PageDragProgressState: ObservableObject {
-    /// 0=動画ページ 1=ミニプレーヤー。最小化・拡大遷移も
-    /// この値の補間だけで駆動し、枠と映像を一体で運ぶ
-    @Published var value: CGFloat = 0
-}
-
-/// ミニプレーヤーのスナップ位置だけを持つ状態。ミニプレーヤーと
-/// 遷移の外枠だけが購読する（進行度の変化では再評価されない）
-@MainActor
-final class MiniOffsetState: ObservableObject {
-    /// 右下基準オフセット。遷移の着地／起点を実位置に合わせる
-    @Published var value: CGSize = .zero
-}
-
-/// 遷移まわりで変化がまれな状態。プレーヤー本体はこちらだけを
-/// 購読し、進行度の毎フレーム変化では再評価されない
-@MainActor
-final class PageTransitionFlagsState: ObservableObject {
-    /// サムネイル起点の拡大遷移の進行度 0=サムネ位置 1=動画ページ
-    @Published var openProgress: CGFloat = 1
-    /// ミニプレーヤーから拡大中か。進行度は開始時点で0（最終値）に
-    /// なるため、進行度だけでは遷移中かどうか分からない。拡大中は
-    /// 映像の描画倍率を1倍に保ち、弾幕も出さない（開始時点で
-    /// 3倍へ戻ると遷移の間ずっと高解像度で描くことになる）
-    @Published var isExpandingFromMini = false
-    /// 拡大中、下部コンテンツの復帰を後半まで遅らせるか。
-    /// 開始時点で関連動画一覧まで戻すと、拡大アニメーションと
-    /// 一覧の生成・描画が重なる
-    @Published var lowerContentDeferred = false
-    /// 指で下へ引っ張っている最中か。進行度の代わりにこちらで
-    /// 弾幕・描画倍率・タップ可否を切り替える（切り替わりは
-    /// ドラッグ開始／終了の2回だけなので再評価もその分だけ）
-    @Published var dragActive = false
-    /// ミニプレーヤー遷移アニメーションOFF時のフェード遷移中か。
-    /// 進行度（pageDragProgress）は位置・大きさの補間には使わず、
-    /// Musicプレーヤーの進捗と同じく不透明度だけを駆動する
-    @Published var isFadeTransition = false
-}
-
-/// ミニプレーヤー遷移の状態の束。購読範囲を絞るため、進行度・
-/// ミニ位置・フラグを別オブジェクトに分け、読み書きは従来通り
-/// ここのプロパティ経由でできるようにする
-@MainActor
-final class PageTransitionState {
-    let drag = PageDragProgressState()
-    let miniOffset = MiniOffsetState()
-    let flags = PageTransitionFlagsState()
-    /// ミニプレーヤー定位置の実測フレーム。通知不要のため
-    /// @Publishedにせず素の値で持つ（PlaybackSession経由で
-    /// 読み書きする）
-    var miniRestingFrame: CGRect = .zero
-
-    var pageDragProgress: CGFloat {
-        get { drag.value }
-        set { drag.value = newValue }
-    }
-    var openProgress: CGFloat {
-        get { flags.openProgress }
-        set { flags.openProgress = newValue }
-    }
-    var miniBaseOffset: CGSize {
-        get { miniOffset.value }
-        set { miniOffset.value = newValue }
-    }
-    var isExpandingFromMini: Bool {
-        get { flags.isExpandingFromMini }
-        set { flags.isExpandingFromMini = newValue }
-    }
-    var lowerContentDeferred: Bool {
-        get { flags.lowerContentDeferred }
-        set { flags.lowerContentDeferred = newValue }
-    }
-    var dragActive: Bool {
-        get { flags.dragActive }
-        set { flags.dragActive = newValue }
-    }
-    var isFadeTransition: Bool {
-        get { flags.isFadeTransition }
-        set { flags.isFadeTransition = newValue }
-    }
-}
-
-/// 全画面回転・上下プル・その他の動画欄の指追従量。
-/// PlaybackSession本体に置くと、ドラッグのたびにセッションを
-/// 購読する全画面（ホーム・Music・動画ページ下部まで）が
-/// 再評価される。実際に枠・不透明度を動かすプレーヤー側だけが
-/// 購読し、補間と移動はSwiftUI/Core Animationの変換に任せる
-@MainActor
-final class FullscreenTransitionState: ObservableObject {
-    @Published var progress: CGFloat = 0
-    @Published var entering = false
-    @Published var startPull: CGFloat = 0
-    @Published var dragOffset: CGFloat = 0
-    @Published var upNextReveal: CGFloat = 0
 }
 
 /// アプリ全体で共有する再生セッション（ミニプレーヤーの要）。

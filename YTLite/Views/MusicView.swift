@@ -7584,8 +7584,6 @@ private struct MusicViewContent: View {
         let video = queue[queueIndex]
         session.currentVideo = video
         session.isMusicTrack = true
-        // 曲にSponsorBlockは不要（区間スキップで曲が飛ばないように）
-        player.sponsorBlockEnabled = false
         player.loopEnabled = false
         musicCache.protectedID = video.id
         if let cachedURL = musicCache.fileURL(for: video.id) {
@@ -7785,7 +7783,6 @@ private struct MusicViewContent: View {
         let video = queue[index]
         session.currentVideo = video
         session.isMusicTrack = true
-        player.sponsorBlockEnabled = false
         player.loopEnabled = false
         musicCache.protectedID = video.id
         state.queueState.consecutiveFailureCount = 0
