@@ -234,11 +234,9 @@ struct InnerTubeData {
                 // 2026-12-28）。添付あり・URL無しの
                 // ページだけ同じトークンをWEBで
                 // 取り直し、コメントIDでURLをマージ
-                // する。通常ページは通信が増えない。
-                // 通信量節約時は取り直さない
+                // する。通常ページは通信が増えない
                 if parsed.contains(
-                    where: \.hasAttachmentWithoutURL),
-                   !Settings.dataSaverEnabled {
+                    where: \.hasAttachmentWithoutURL) {
                     let merged = try await
                         mergingWebAttachmentURLs(
                             into: parsed,

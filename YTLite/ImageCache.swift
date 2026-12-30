@@ -416,13 +416,6 @@ final class ImageCache {
                 // 小さいカード（横160pt等）は480x360で足りる。
                 // maxresdefault（1280x720）の取得自体を避ける
                 urls = [smaller]
-            } else if Settings.dataSaverEnabled,
-               url.absoluteString.contains("maxresdefault"),
-               let smaller = URL(string: url.absoluteString
-                    .replacingOccurrences(of: "maxresdefault",
-                                          with: "hqdefault")) {
-                // 通信量節約: 1280x720ではなく480x360で取る
-                urls = [smaller]
             } else if url.absoluteString.contains("maxresdefault") {
                 // 通常カード等。maxresdefaultが無い動画は
                 // sddefault→hqdefaultへ落とす（16:9枠では
@@ -858,8 +851,7 @@ struct CachedImage: View {
 /// フレームを展開してUIImageViewで再生する。
 /// 負荷配慮：表示幅約220ptに合わせ長辺440pxで
 /// デコード、フレームは最大240枚へ間引き、画面外では
-/// アニメーションを止め、取得は行が表示された時だけ
-/// （通信量節約時はタップするまで取得しない）。
+/// アニメーションを止め、取得は行が表示された時だけ。
 /// 形式が動画（mp4等）の場合は無音ループ再生に落とす
 struct CommentAttachmentImageView: View {
     let url: URL
@@ -870,7 +862,6 @@ struct CommentAttachmentImageView: View {
     @State private var failed = false
     @State private var visible = false
     @Environment(\.scenePhase) private var scenePhase
-    @State private var userRequested = false
     @State private var retryToken = 0
 
     /// 220×260ptの枠に収まる表示寸法。縦横比が
@@ -892,11 +883,6 @@ struct CommentAttachmentImageView: View {
         visible && scenePhase == .active
     }
 
-    private var needsTapToLoad: Bool {
-        Settings.dataSaverEnabled && !userRequested
-            && image == nil && !isVideo
-    }
-
     var body: some View {
         Group {
             if isVideo {
@@ -910,8 +896,7 @@ struct CommentAttachmentImageView: View {
                     YTColor.surface
                     Image(systemName: failed
                           ? "photo.badge.exclamationmark"
-                          : needsTapToLoad
-                          ? "play.circle" : "photo")
+                          : "photo")
                         .font(.title3)
                         .foregroundColor(YTColor.secondaryText)
                 }
@@ -922,24 +907,21 @@ struct CommentAttachmentImageView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .contentShape(Rectangle())
         .onTapGesture {
-            if needsTapToLoad {
-                userRequested = true
-            } else if failed {
+            if failed {
                 failed = false
                 retryToken += 1
             }
         }
         .onAppear { visible = true }
         .onDisappear { visible = false }
-        .task(id: "\(url.absoluteString)|\(retryToken)"
-              + "|\(userRequested)") {
+        .task(id: "\(url.absoluteString)|\(retryToken)") {
             await load()
         }
         .accessibilityLabel("GIF")
     }
 
     private func load() async {
-        if image != nil || isVideo || needsTapToLoad {
+        if image != nil || isVideo {
             return
         }
         // 拡張子で動画と分かるものは取得せず直接再生
@@ -1673,9 +1655,7 @@ final class AvatarStore: ObservableObject {
 
     func requestAll(_ channelIDs: [String]) {
         // 先頭だけ先読み（残りはカード表示時の request で取る）。
-        // 画面に見えるのは数枚なので先読みは6件まで。通信量節約時は
-        // 先読み自体をしない（表示されたカード分だけ取る）
-        guard !Settings.dataSaverEnabled else { return }
+        // 画面に見えるのは数枚なので先読みは6件まで
         var seen = Set<String>()
         var count = 0
         for id in channelIDs {

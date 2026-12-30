@@ -993,7 +993,6 @@ struct SettingsSheetView: View {
         Settings.defaultCommentTranslationLanguage
     @AppStorage(Settings.commentPretranslateKey)
     private var commentPretranslate = true
-    @State private var dataSaver = Settings.dataSaverEnabled
     // bot対策
     @State private var rateLimit = Settings.rateLimitEnabled
     @State private var cooldown = Settings.cooldownEnabled
@@ -2300,12 +2299,6 @@ struct SettingsSheetView: View {
                     Text(verbatim: L("アラビア語")).tag("ar")
                 }
                 Toggle(LK("事前に翻訳"), isOn: $commentPretranslate)
-            }
-            Section(LK("通信")) {
-                Toggle(LK("サムネ解像度を下げる"), isOn: $dataSaver)
-                    .onChange(of: dataSaver) { _, value in
-                        Settings.dataSaverEnabled = value
-                    }
             }
         }
     }

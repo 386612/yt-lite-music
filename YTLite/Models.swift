@@ -667,13 +667,6 @@ enum Settings {
         "pt", "it", "ru", "id", "th", "vi", "hi", "ar",
     ]
 
-    /// 通信量節約（デフォルトOFF）。ONでサムネイルを
-    /// 低解像度で取得し、アバター先読みを止める
-    static var dataSaverEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: "ytlite.dataSaver") }
-        set { UserDefaults.standard.set(newValue, forKey: "ytlite.dataSaver") }
-    }
-
 
     // MARK: Music音質
 

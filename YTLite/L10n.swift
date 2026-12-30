@@ -605,7 +605,6 @@ enum L10n {
         "リアルタイム通信表示": "Live request ticker",
         "通信量HUDは指で移動できる。端末全体の通信量のため他アプリ分も混ざるが、加算はアプリ表示中とPiP／バックグラウンド再生中だけ。": "Drag the network HUD to move it. It measures total device traffic, so other apps are included, but it only counts while the app is on screen or playing in PiP / the background.",
         "通信": "Data",
-        "サムネ解像度を下げる": "Lower thumbnail resolution",
         "遅らせる": "Delay",
         "適用": "Apply",
         "選んだプレイリストをMusicで再生します。「いいねした曲」も選べます。シャッフルと、アプリを開くかどうかを選べます。オフライン時はキャッシュ済みの曲だけを再生します（「オフライン」を選ぶとキャッシュ済みの曲すべてが対象です）。": "Plays the selected playlist in Music. Liked songs can also be selected. You can choose shuffle and whether to open the app. When offline, only cached songs are played (selecting \"Offline\" includes all cached songs).",
