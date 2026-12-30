@@ -421,6 +421,22 @@ final class MusicState {
     init(nav: MusicNavigationState = MusicNavigationState()) {
         self.nav = nav
     }
+
+    /// シートが画面を覆っているか。覆われている間は
+    /// 背景（アートワークぼかし／スペースモードの星空）
+    /// の描画を止める。特に星空は全画面Metal描画のため、
+    /// シートの下で描き続けるとガラスの背景ぼかしと
+    /// 合わさってシート表示・スクロールが重くなる
+    /// （iPhone 16でも体感する実機報告）。止めても
+    /// 最後に描いたフレームが残るため見た目は変わらず、
+    /// 閉じればそのまま再開する
+    var sheetCovering: Bool {
+        chrome.showSettings
+            || chrome.showQueue
+            || chrome.showWaveformSettings
+            || chrome.saveTarget != nil
+            || lyricsState.showLyricsProviderPicker
+    }
 }
 
 /// Music画面の入口。担当部分ごとに必要な状態グループ
@@ -1380,11 +1396,7 @@ private struct MusicViewContent: View {
     /// 見えるため、可視判定に含める
     private static func sheetCovering(_ state: MusicState)
         -> Bool {
-        state.chrome.showSettings
-            || state.chrome.showQueue
-            || state.chrome.showWaveformSettings
-            || state.chrome.saveTarget != nil
-            || state.lyricsState.showLyricsProviderPicker
+        state.sheetCovering
     }
 
     /// 背景フェードを始めてよいかの判定。各タブと
@@ -1469,19 +1481,34 @@ private struct MusicViewContent: View {
     /// draw側でもproviderで読み直す（タブ中身は展開度の
     /// 変化で再評価されないため）
     private func spaceBackground(undimmed: Bool,
-                                 tabIndex: Int?) -> some View {
+                                 tabIndex: Int?,
+                                 isDetail: Bool = false)
+        -> some View {
         let musicState = state
         let provider: () -> Bool = {
             guard AppVisibility.isActive else { return false }
+            // シート（設定・キュー等）に覆われている間は
+            // 描かない。最後のフレームが残るため、シートの
+            // ガラス越しの見た目は変わらない
+            guard !musicState.sheetCovering else {
+                return false
+            }
             let progress = musicState.nowPlaying
                 .nowPlayingProgress
             if undimmed {
                 return progress > 0.01
             }
+            // 詳細表示中は詳細側の背景だけが描く。タブ側も
+            // 同じ条件で描いていたため全画面Metalが2枚
+            // 同時描画になっていた。タブ側は最後のフレーム
+            // が残るので、詳細のスワイプ戻りで下が見えても
+            // 静止した星空として自然に見える
+            let detailOpen = musicState.nav.openedList != nil
             return !musicState.nav.galaxyMapVisible
                 && (tabIndex == nil
                     || musicState.nav.tab == tabIndex)
                 && progress < 0.5
+                && (isDetail ? detailOpen : !detailOpen)
         }
         let dim: Double = undimmed
             ? (showLyrics || showMusicComments ? 0.38 : 0.10)
@@ -1511,7 +1538,8 @@ private struct MusicViewContent: View {
     private func detailBackground(tabIndex: Int) -> some View {
         if spaceMode {
             spaceBackground(undimmed: false,
-                            tabIndex: tabIndex)
+                            tabIndex: tabIndex,
+                            isDetail: true)
         } else if musicAmbientBackground, let track = currentTrack {
             ZStack {
                 Color.black

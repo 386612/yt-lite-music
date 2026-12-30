@@ -94,6 +94,9 @@ struct GalaxyMapView: View {
                 && musicState.nav.galaxyMapVisible
                 && musicState.nowPlaying
                     .nowPlayingProgress < 0.5
+                // 設定シート等に覆われている間は描かない
+                // （最後のフレームが残る）
+                && !musicState.sheetCovering
         }
         return ZStack {
             Color.black
