@@ -26,15 +26,13 @@ struct RootView: View {
     }
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Settings.liquidGlassKey) private var liquidGlass = true
-    /// スペースモード。ONでタブを廃止し、銀河マップを
-    /// 起点とするナビゲーションに差し替える
+    /// スペースモード。ONでタブを廃止し、実物比の
+    /// 太陽系シミュレーションを航行するUIに差し替える
     @AppStorage(Settings.spaceModeKey)
     private var spaceMode = false
-    /// スペースモードの現在画面（銀河マップ／星系）
-    @State private var spaceScreen: SpaceScreen = .map
-    /// ワープ遷移の進行度（0〜1）と実行中フラグ
-    @State private var warpProgress: Double = 0
-    @State private var isWarping = false
+    /// 惑星に追従して浮遊パネルを表示中の星系
+    /// （0=ホーム 1=探す 2=ライブラリ、nilは自由航行）
+    @State private var focusedSystem: Int?
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     /// スペースモード切替の要求受け口（設定シートの
@@ -47,10 +45,6 @@ struct RootView: View {
     @State private var spaceTransitionStart = Date()
     @State private var spaceTransitionDuration: Double = 1.4
 
-    private enum SpaceScreen: Equatable {
-        case map
-        case system(Int)
-    }
     /// 通信量HUD（設定→診断）。最前面に重ねる
     @AppStorage(Settings.trafficHUDEnabledKey)
     private var trafficHUDEnabled = false
@@ -305,215 +299,85 @@ struct RootView: View {
         }
     }
 
-    // MARK: - 銀河マップ型（スペースモード）
+    // MARK: - 太陽系シミュレーション（スペースモード）
 
-    /// 銀河マップ表示中かを共有状態へ反映する
-    /// （背景描画の可否と浮遊ミニ惑星の出し分け用）
+    /// 自由航行中かを共有状態へ反映する
+    /// （背景描画の可否と浮遊ミニ惑星の出し分け用。
+    /// パネル表示中はパネル側の背景だけが描く）
     private func syncGalaxyMapVisible() {
         musicNav.galaxyMapVisible =
-            spaceMode && spaceScreen == .map
+            spaceMode && focusedSystem == nil
     }
 
-    /// タブの代わり。星系（旧タブ中身3つ）と銀河マップを
-    /// 全て階層に残し、表示だけ切り替えることで
+    /// タブの代わり。太陽系シミュレーションの上に、
+    /// 星系（旧タブ中身3つ）を浮遊パネルとして重ねる。
+    /// 中身は全て階層に残し表示だけ切り替えることで
     /// スクロール位置・検索状態・詳細表示を保つ。
-    /// 見えていない星系の星空背景はprovider側で止まる
-    private var galaxyContainer: some View {
-        ZStack {
+    /// 惑星への飛行・追従・離脱はSolarSystemViewが担い、
+    /// 到着でfocusedSystemが入りパネルが現れる
+    private var solarContainer: some View {
+        GeometryReader { geo in
             ZStack {
-                ForEach(0..<3, id: \.self) { index in
-                    musicTabContent(index)
-                        .opacity(spaceScreen
-                                 == .system(index) ? 1 : 0)
-                        .allowsHitTesting(
-                            spaceScreen == .system(index)
-                            && !isWarping)
-                        .accessibilityHidden(
-                            spaceScreen != .system(index))
-                }
-                GalaxyMapView(
+                SolarSystemView(
                     session: session, state: musicState,
-                    isVisible: spaceScreen == .map,
-                    onSelectSystem: { selectSystem($0) },
+                    focusedSystem: $focusedSystem,
                     onOpenSettings: { openSettings() },
                     onOpenNowPlaying: {
                         session.requestMusicNowPlaying()
                     })
-                    .opacity(spaceScreen == .map ? 1 : 0)
-                    .allowsHitTesting(spaceScreen == .map
-                                      && !isWarping)
-                    .accessibilityHidden(spaceScreen != .map)
-                if case .system(let index) = spaceScreen {
-                    galaxySystemOverlay(current: index)
-                        // 再生画面の展開中は導線も消す
-                        .modifier(
-                            MusicPlayerExpansionFadeModifier(
-                                nowPlaying:
-                                    musicState.nowPlaying,
-                                enabled: true))
-                }
-            }
-            // ワープ中は画面自体がわずかに膨らんで
-            // 星条とフラッシュに紛れて切り替わる
-            .scaleEffect(1 + 0.10
-                         * sin(warpProgress * Double.pi))
-            if warpProgress > 0 {
-                GalaxyWarpOverlay(progress: warpProgress)
-                    .zIndex(10)
-            }
-        }
-    }
-
-    /// 星系画面に重ねる導線。左上に銀河マップへ戻る
-    /// ボタン、下中央に現在地の星座ドット
-    /// （ドットタップで星系間ワープ、現在地の再タップは
-    /// 従来タブの再タップと同じ挙動）
-    private func galaxySystemOverlay(current: Int)
-        -> some View {
-        VStack {
-            HStack {
-                Button {
-                    warp(to: .map)
-                } label: {
-                    Text(verbatim: "✦ \(L("銀河マップへ"))")
-                        .font(.system(size: 13,
-                                      weight: .semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(Color.black.opacity(0.38))
-                        .clipShape(Capsule())
-                        .overlay {
-                            Capsule().stroke(
-                                Color.white.opacity(0.35),
-                                lineWidth: 1)
-                        }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L("銀河マップへ"))
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
-            Spacer()
-            HStack(spacing: 22) {
                 ForEach(0..<3, id: \.self) { index in
-                    Button {
-                        if index == current {
-                            // 再タップは従来タブと同じ
-                            // （詳細を閉じる／検索リセット／
-                            // ライブラリ再取得）
-                            customTabBarTap(index)
-                        } else {
-                            selectSystem(index)
-                        }
-                    } label: {
-                        Circle()
-                            .fill(index == current
-                                  ? Color.white
-                                  : Color.white.opacity(0.42))
-                            .frame(width: index == current
-                                   ? 9 : 6,
-                                   height: index == current
-                                   ? 9 : 6)
-                            .shadow(color: index == current
-                                    ? Color(red: 0.67,
-                                            green: 0.77,
-                                            blue: 1.0)
-                                    : .clear,
-                                    radius: 8)
-                            .frame(width: 34, height: 34)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(
-                        customTabBarItems[index].label)
-                    .accessibilityAddTraits(
-                        index == current ? .isSelected : [])
+                    systemPanel(index, size: geo.size)
+                        .opacity(focusedSystem == index
+                                 ? 1 : 0)
+                        .offset(y: focusedSystem == index
+                                ? 0 : 36)
+                        .scaleEffect(focusedSystem == index
+                                     ? 1 : 0.97)
+                        .allowsHitTesting(
+                            focusedSystem == index)
+                        .accessibilityHidden(
+                            focusedSystem != index)
+                        .animation(
+                            .spring(response: 0.55,
+                                    dampingFraction: 0.88),
+                            value: focusedSystem)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 2)
-            .background(Color.black.opacity(0.30))
-            .clipShape(Capsule())
-            .overlay {
-                Capsule().stroke(
-                    Color.white.opacity(0.22),
-                    lineWidth: 1)
-            }
-            .padding(.bottom, 14)
         }
     }
 
-    /// 星系へ移動する。詳細表示は同じ星系へ戻る時だけ
-    /// 保ち、別の星系へ移る時は閉じる（詳細は開いた
-    /// 星系の中身の上に重なっているため）。
-    /// musicNav.tabの変更でホーム／ライブラリ取得の
-    /// 既存トリガーがそのまま働く
-    private func selectSystem(_ index: Int) {
-        warp(to: .system(index)) {
-            if index != musicNav.tab {
-                musicNav.openedList = nil
-                musicNav.openedTracks = []
-            }
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                musicNav.tab = index
-            }
+    /// 星系中身の浮遊パネル。惑星が画面上部に見える
+    /// よう上を空け、ガラスの縁で空間に浮かせる。
+    /// 中身のスクロール等の既存操作はそのまま使える
+    private func systemPanel(_ index: Int,
+                             size: CGSize) -> some View {
+        VStack(spacing: 0) {
+            Spacer()
+                .frame(height: size.height * 0.17)
+            musicTabContent(index)
+                .clipShape(RoundedRectangle(cornerRadius: 28))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 28)
+                        .stroke(Color(red: 0.63, green: 0.73,
+                                      blue: 1.0)
+                            .opacity(0.38), lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.55),
+                        radius: 24, y: 10)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
         }
+        // 再生画面の展開中はパネルも消す
+        .modifier(MusicPlayerExpansionFadeModifier(
+            nowPlaying: musicState.nowPlaying,
+            enabled: true))
     }
 
-    /// 設定惑星から既存の設定シートを開く
+    /// 設定惑星（土星）から既存の設定シートを開く
     private func openSettings() {
         musicState.chrome.settingsLoginScope =
             Auth.loginScope
         musicState.chrome.showSettings = true
-    }
-
-    /// ワープ遷移。中間で画面を切り替え、星条と
-    /// フラッシュで繋ぐ。遷移中の連打は無視する。
-    /// Reduce Motion時は短いフェードだけにする
-    private func warp(to screen: SpaceScreen,
-                      apply: (() -> Void)? = nil) {
-        guard !isWarping, screen != spaceScreen else {
-            return
-        }
-        // 検索キーボードを出したまま星系を離れない
-        UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder),
-            to: nil, from: nil, for: nil)
-        if reduceMotion {
-            apply?()
-            withAnimation(.easeInOut(duration: 0.2)) {
-                spaceScreen = screen
-            }
-            syncGalaxyMapVisible()
-            return
-        }
-        isWarping = true
-        Task { @MainActor in
-            withAnimation(.easeIn(duration: 0.24)) {
-                warpProgress = 0.5
-            }
-            try? await Task.sleep(
-                nanoseconds: 240_000_000)
-            apply?()
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                spaceScreen = screen
-            }
-            syncGalaxyMapVisible()
-            withAnimation(.easeOut(duration: 0.32)) {
-                warpProgress = 1
-            }
-            try? await Task.sleep(
-                nanoseconds: 320_000_000)
-            warpProgress = 0
-            isWarping = false
-        }
     }
 
     /// スペースモード切替演出を再生する。実切替
@@ -542,7 +406,7 @@ struct RootView: View {
             try? await Task.sleep(nanoseconds:
                 UInt64(switchDelay * 1_000_000_000))
             // フラッシュの瞬間に実UIを切り替える。
-            // spaceModeのonChangeで銀河マップ初期化と
+            // spaceModeのonChangeで太陽系の初期化と
             // 背景描画の同期が走る
             var transaction = Transaction()
             transaction.disablesAnimations = true
@@ -564,7 +428,7 @@ struct RootView: View {
             // 不透明描画に隠れて真っ暗なままになった
             Group {
                 if spaceMode {
-                    galaxyContainer
+                    solarContainer
                 } else {
                     modernTabView
                     .modifier(YTTabBarStyle(
@@ -681,10 +545,32 @@ struct RootView: View {
             syncGalaxyMapVisible()
         }
         .onChange(of: spaceMode) { _, _ in
-            // ONにしたら銀河マップから始める。
+            // ONにしたら全体表示の自由航行から始める。
             // OFFでは従来タブへそのまま戻る
-            if spaceMode {
-                spaceScreen = .map
+            focusedSystem = nil
+            syncGalaxyMapVisible()
+        }
+        .onChange(of: focusedSystem) { _, newValue in
+            if let index = newValue {
+                // 別の星系へ移る時は詳細を閉じる（詳細は
+                // 開いた星系の中身の上に重なっているため）。
+                // musicNav.tabの変更でホーム／ライブラリ
+                // 取得の既存トリガーがそのまま働く
+                if index != musicNav.tab {
+                    musicNav.openedList = nil
+                    musicNav.openedTracks = []
+                }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    musicNav.tab = index
+                }
+            } else {
+                // 検索キーボードを出したまま離脱しない
+                UIApplication.shared.sendAction(
+                    #selector(
+                        UIResponder.resignFirstResponder),
+                    to: nil, from: nil, for: nil)
             }
             syncGalaxyMapVisible()
         }

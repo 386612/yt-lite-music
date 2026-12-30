@@ -393,7 +393,7 @@ struct GalaxyMapView: View {
                         diameter: diameter * 1.9)
                     if ring {
                         // 環の奥側半分は本体の後ろ
-                        saturnRing(diameter: diameter)
+                        SaturnRingView(diameter: diameter)
                     }
                     // 惑星本体は静止画なので一度だけ
                     // ラスタライズし、浮遊はレイヤーの
@@ -413,7 +413,7 @@ struct GalaxyMapView: View {
                         // 環の手前半分は本体の前を通る
                         // （実写の見え方）。下半分だけ
                         // 残して重ねる
-                        saturnRing(diameter: diameter)
+                        SaturnRingView(diameter: diameter)
                             .mask(alignment: .bottom) {
                                 Rectangle()
                                     .frame(
@@ -456,52 +456,55 @@ struct GalaxyMapView: View {
         .offset(x: floatX, y: floatY)
         .accessibilityLabel("\(label) · \(planetName)")
     }
+}
 
-    /// 土星の環。氷粒の円盤をC環・B環・A環の
-    /// 3帯で描き、B環とA環の間にカッシーニの
-    /// 間隙（暗い隙間）を空ける。帯の半径比は
-    /// 実物（土星半径比: C環1.24〜1.53、
-    /// B環1.53〜1.95、間隙1.95〜2.03、
-    /// A環2.03〜2.27）に合わせる。円を縦に
-    /// 潰して描くことで、帯の太さも環面の
-    /// 傾き（約16度）に合わせて圧縮される
-    private func saturnRing(diameter: CGFloat)
-        -> some View {
-        // (帯の中心径/本体径, 帯の幅/本体径, 不透明度)
-        let bands: [(CGFloat, CGFloat, Double)] = [
-            (1.39, 0.15, 0.16),  // C環（淡い）
-            (1.74, 0.21, 0.52),  // B環（最も明るい）
-            (2.15, 0.12, 0.38),  // A環
-        ]
-        return ZStack {
-            ForEach(bands, id: \.0) { band in
-                Circle()
-                    .stroke(LinearGradient(
-                        colors: [
-                            Color(red: 0.82, green: 0.78,
-                                  blue: 0.68)
-                                .opacity(band.2 * 0.55),
-                            Color(red: 0.92, green: 0.88,
-                                  blue: 0.78)
-                                .opacity(band.2),
-                            Color(red: 0.82, green: 0.78,
-                                  blue: 0.68)
-                                .opacity(band.2 * 0.55),
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing),
-                            lineWidth: diameter * band.1)
-                    .frame(width: diameter * band.0,
-                           height: diameter * band.0)
-            }
+/// 土星の環。氷粒の円盤をC環・B環・A環の
+/// 3帯で描き、B環とA環の間にカッシーニの
+/// 間隙（暗い隙間）を空ける。帯の半径比は
+/// 実物（土星半径比: C環1.24〜1.53、
+/// B環1.53〜1.95、間隙1.95〜2.03、
+/// A環2.03〜2.27）に合わせる。円を縦に
+/// 潰して描くことで、帯の太さも環面の
+/// 傾き（約16度）に合わせて圧縮される
+struct SaturnRingView: View {
+    var diameter: CGFloat
+
+    var body: some View {
+    // (帯の中心径/本体径, 帯の幅/本体径, 不透明度)
+    let bands: [(CGFloat, CGFloat, Double)] = [
+        (1.39, 0.15, 0.16),  // C環（淡い）
+        (1.74, 0.21, 0.52),  // B環（最も明るい）
+        (2.15, 0.12, 0.38),  // A環
+    ]
+    return ZStack {
+        ForEach(bands, id: \.0) { band in
+            Circle()
+                .stroke(LinearGradient(
+                    colors: [
+                        Color(red: 0.82, green: 0.78,
+                              blue: 0.68)
+                            .opacity(band.2 * 0.55),
+                        Color(red: 0.92, green: 0.88,
+                              blue: 0.78)
+                            .opacity(band.2),
+                        Color(red: 0.82, green: 0.78,
+                              blue: 0.68)
+                            .opacity(band.2 * 0.55),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing),
+                        lineWidth: diameter * band.1)
+                .frame(width: diameter * band.0,
+                       height: diameter * band.0)
         }
-        .scaleEffect(x: 1, y: 0.28)
-        .rotationEffect(.degrees(-16))
-        // 圧縮・回転後の見た目に合わせた枠。
-        // 手前半分のマスクはこの枠の下半分で切る
-        .frame(width: diameter * 2.45,
-               height: diameter * 0.72)
-        .allowsHitTesting(false)
+    }
+    .scaleEffect(x: 1, y: 0.28)
+    .rotationEffect(.degrees(-16))
+    // 圧縮・回転後の見た目に合わせた枠。
+    // 手前半分のマスクはこの枠の下半分で切る
+    .frame(width: diameter * 2.45,
+           height: diameter * 0.72)
+    .allowsHitTesting(false)
     }
 }
 
