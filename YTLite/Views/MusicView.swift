@@ -4776,7 +4776,7 @@ private struct MusicViewContent: View {
                     if let track {
                         SpacePlanetGlow(
                             color: waveformColor(track),
-                            opacity: 0.44, diameter: 116)
+                            opacity: 0.20, diameter: 108)
                     }
                 }
                 .background {
@@ -5606,7 +5606,7 @@ private struct MusicViewContent: View {
                 // 広げて放射グラデーションで減衰させる）
                 SpacePlanetGlow(
                     color: waveformColor(track),
-                    opacity: 0.36 * progress,
+                    opacity: 0.18 * progress,
                     diameter: max(clipWidth, clipHeight)
                         * 1.9)
             }

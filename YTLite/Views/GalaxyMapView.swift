@@ -57,7 +57,7 @@ struct GalaxyMapView: View {
         guard let track,
               let palette = chrome.artworkPalettes[track.id],
               palette.count == 6 else {
-            return Color(red: 0.62, green: 0.45, blue: 1.0)
+            return Color(red: 0.45, green: 0.58, blue: 0.85)
         }
         let maxC = max(palette[0], palette[1], palette[2])
         guard maxC > 0.01 else { return .white }
@@ -131,31 +131,31 @@ struct GalaxyMapView: View {
             Text(verbatim: L("銀河マップ"))
                 .font(.system(size: 25, weight: .heavy))
                 .shadow(color: Color(red: 0.45, green: 0.55,
-                                     blue: 1.0).opacity(0.65),
-                        radius: 14)
+                                     blue: 1.0).opacity(0.35),
+                        radius: 10)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(L("銀河マップ"))
     }
 
-    /// 周回軌道の破線楕円（2本、傾けて重ねる）
+    /// 周回軌道の破線楕円（2本、傾けて重ねる）。
+    /// 実写寄りのため細く薄く、色は白青のみ
     private func orbitRings(size: CGSize) -> some View {
         ZStack {
             Ellipse()
-                .stroke(Color(red: 0.63, green: 0.73,
-                              blue: 1.0).opacity(0.34),
+                .stroke(Color(red: 0.75, green: 0.82,
+                              blue: 1.0).opacity(0.16),
                         style: StrokeStyle(
-                            lineWidth: 1,
-                            dash: [5, 6]))
+                            lineWidth: 0.7,
+                            dash: [2, 7]))
                 .frame(width: size.width * 0.74,
                        height: size.height * 0.34)
                 .rotationEffect(.degrees(-14))
             Ellipse()
-                .stroke(Color(red: 1.0, green: 0.67,
-                              blue: 0.82).opacity(0.26),
+                .stroke(Color.white.opacity(0.10),
                         style: StrokeStyle(
-                            lineWidth: 1,
-                            dash: [5, 6]))
+                            lineWidth: 0.7,
+                            dash: [2, 7]))
                 .frame(width: size.width * 0.50,
                        height: size.height * 0.62)
                 .rotationEffect(.degrees(18))
@@ -180,32 +180,20 @@ struct GalaxyMapView: View {
                 ZStack {
                     // 外側グロー（blurなしの放射
                     // グラデーション）
+                    // グローは大気のにじみ程度に控えめに。
+                    // 中心惑星に土星風の輪は付けない
+                    // （アートワーク惑星に輪があるのは
+                    // 非現実的なため。輪はガス惑星の
+                    // ライブラリ惑星だけに残す）
                     SpacePlanetGlow(
-                        color: glowColor, opacity: 0.42,
-                        diameter: diameter * 2.1)
-                    // 土星風の輪（惑星の後ろ半分だけ
-                    // 見えるよう、惑星より先に描く）
-                    Ellipse()
-                        .stroke(LinearGradient(
-                            colors: [
-                                glowColor.opacity(0.05),
-                                glowColor.opacity(0.55),
-                                Color.white.opacity(0.35),
-                                glowColor.opacity(0.05),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing),
-                                lineWidth: 3)
-                        .frame(width: diameter * 1.52,
-                               height: diameter * 0.42)
-                        .rotationEffect(.degrees(-16))
-                        .blur(radius: 0.6)
+                        color: glowColor, opacity: 0.20,
+                        diameter: diameter * 1.9)
                     planetArtwork(diameter: diameter)
                     SpacePlanetShade(glowColor: glowColor)
                         .frame(width: diameter,
                                height: diameter)
                 }
-                .frame(width: diameter * 1.56,
+                .frame(width: diameter * 1.30,
                        height: diameter * 1.18)
                 .contentShape(Circle())
             }
@@ -296,10 +284,11 @@ struct GalaxyMapView: View {
                 }
         } else {
             GalaxyProceduralPlanet(
-                light: Color(red: 1.0, green: 0.85,
+                kind: .gasGiant,
+                light: Color(red: 0.93, green: 0.82,
                              blue: 0.64),
-                dark: Color(red: 0.48, green: 0.16,
-                            blue: 0.61),
+                dark: Color(red: 0.52, green: 0.36,
+                            blue: 0.22),
                 diameter: diameter)
         }
     }
@@ -316,43 +305,51 @@ struct GalaxyMapView: View {
         ) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             ZStack {
+                // ホーム＝砂漠惑星（火星寄り）
                 orbitPlanet(
                     label: L("ホーム"), phase: 0.0, time: t,
-                    light: Color(red: 1.0, green: 0.89,
-                                 blue: 0.70),
-                    dark: Color(red: 0.88, green: 0.35,
-                                blue: 0.23),
+                    kind: .desert,
+                    light: Color(red: 0.92, green: 0.72,
+                                 blue: 0.52),
+                    dark: Color(red: 0.55, green: 0.28,
+                                blue: 0.16),
                     diameter: 58 * scale, ring: false,
                     action: { onSelectSystem(0) })
                     .position(x: size.width * 0.16,
                               y: size.height * 0.33)
+                // 探す＝氷惑星（海王星寄りの淡い青）
                 orbitPlanet(
                     label: L("探す"), phase: 1.7, time: t,
-                    light: Color(red: 0.70, green: 0.90,
-                                 blue: 1.0),
-                    dark: Color(red: 0.23, green: 0.42,
-                                blue: 0.88),
+                    kind: .ice,
+                    light: Color(red: 0.82, green: 0.92,
+                                 blue: 0.97),
+                    dark: Color(red: 0.25, green: 0.45,
+                                blue: 0.68),
                     diameter: 52 * scale, ring: false,
                     action: { onSelectSystem(1) })
                     .position(x: size.width * 0.85,
                               y: size.height * 0.29)
+                // ライブラリ＝環のあるガス惑星（土星寄り）
                 orbitPlanet(
                     label: L("ライブラリ"), phase: 3.4,
                     time: t,
-                    light: Color(red: 0.89, green: 0.70,
-                                 blue: 1.0),
-                    dark: Color(red: 0.48, green: 0.16,
-                                blue: 0.62),
+                    kind: .gasGiant,
+                    light: Color(red: 0.93, green: 0.82,
+                                 blue: 0.64),
+                    dark: Color(red: 0.52, green: 0.36,
+                                blue: 0.22),
                     diameter: 62 * scale, ring: true,
                     action: { onSelectSystem(2) })
                     .position(x: size.width * 0.82,
                               y: size.height * 0.75)
+                // 設定＝岩石惑星（月寄りの灰色）
                 orbitPlanet(
                     label: L("設定"), phase: 5.1, time: t,
-                    light: Color(red: 0.81, green: 0.85,
-                                 blue: 1.0),
-                    dark: Color(red: 0.29, green: 0.35,
-                                blue: 0.66),
+                    kind: .rocky,
+                    light: Color(red: 0.85, green: 0.86,
+                                 blue: 0.88),
+                    dark: Color(red: 0.32, green: 0.33,
+                                blue: 0.36),
                     diameter: 42 * scale, ring: false,
                     action: onOpenSettings)
                     .position(x: size.width * 0.15,
@@ -363,6 +360,7 @@ struct GalaxyMapView: View {
 
     private func orbitPlanet(
         label: String, phase: Double, time: TimeInterval,
+        kind: GalaxyPlanetKind,
         light: Color, dark: Color, diameter: CGFloat,
         ring: Bool, action: @escaping () -> Void
     ) -> some View {
@@ -374,22 +372,42 @@ struct GalaxyMapView: View {
             VStack(spacing: 7) {
                 ZStack {
                     SpacePlanetGlow(
-                        color: dark, opacity: 0.46,
-                        diameter: diameter * 2.0)
+                        color: dark, opacity: 0.18,
+                        diameter: diameter * 1.9)
                     if ring {
-                        Ellipse()
-                            .stroke(LinearGradient(
-                                colors: [
-                                    dark.opacity(0.05),
-                                    light.opacity(0.65),
-                                    dark.opacity(0.05),
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing),
-                                    lineWidth: 2.4)
-                            .frame(width: diameter * 1.58,
-                                   height: diameter * 0.42)
-                            .rotationEffect(.degrees(-16))
+                        // 実在の環は氷の粒の薄い円盤。
+                        // 細い線を3本重ね、カッシーニの
+                        // 間隙らしい濃淡を付ける
+                        ZStack {
+                            ForEach(
+                                [(1.62, 0.34, 1.6),
+                                 (1.50, 0.55, 2.2),
+                                 (1.36, 0.28, 1.4)],
+                                id: \.0) { ringSpec in
+                                Ellipse()
+                                    .stroke(LinearGradient(
+                                        colors: [
+                                            Color.clear,
+                                            Color(red: 0.88,
+                                                  green: 0.84,
+                                                  blue: 0.74)
+                                                .opacity(
+                                                    ringSpec.1),
+                                            Color.clear,
+                                        ],
+                                        startPoint: .leading,
+                                        endPoint: .trailing),
+                                            lineWidth:
+                                                ringSpec.2)
+                                    .frame(
+                                        width: diameter
+                                            * ringSpec.0,
+                                        height: diameter
+                                            * ringSpec.0
+                                            * 0.27)
+                            }
+                        }
+                        .rotationEffect(.degrees(-16))
                     }
                     // 惑星本体は静止画なので一度だけ
                     // ラスタライズし、浮遊はレイヤーの
@@ -397,6 +415,7 @@ struct GalaxyMapView: View {
                     // 毎フレーム再計算しない）
                     ZStack {
                         GalaxyProceduralPlanet(
+                            kind: kind,
                             light: light, dark: dark,
                             diameter: diameter)
                         SpacePlanetShade(glowColor: light)
@@ -413,7 +432,7 @@ struct GalaxyMapView: View {
                     .foregroundColor(.white.opacity(0.94))
                     .shadow(color: Color(
                         red: 0.59, green: 0.71, blue: 1.0)
-                        .opacity(0.9), radius: 10)
+                        .opacity(0.45), radius: 8)
                     .shadow(color: .black.opacity(0.8),
                             radius: 5)
             }
@@ -428,9 +447,25 @@ struct GalaxyMapView: View {
     }
 }
 
-/// 手続き生成の惑星（グラデーション＋クレーター風の
-/// 斑点）。周回惑星と、曲が無い時の中心惑星に使う
+/// 周回惑星の種類。実在の惑星タイプに寄せ、
+/// 表面の模様の作り方を分ける
+enum GalaxyPlanetKind {
+    /// ガス惑星（縞模様＋大赤斑風の渦）
+    case gasGiant
+    /// 岩石惑星（クレーター）
+    case rocky
+    /// 氷惑星（淡い縞と明るい縁）
+    case ice
+    /// 砂漠惑星（地形の濃淡と極冠）
+    case desert
+}
+
+/// 手続き生成の惑星。球面の明暗はSpacePlanetShadeが
+/// 上から付けるため、ここでは表面の模様だけを描く。
+/// 斑点の漫画感を避け、種類ごとの実在感のある
+/// 模様（縞・クレーター・地形）を低コントラストで入れる
 struct GalaxyProceduralPlanet: View {
+    var kind: GalaxyPlanetKind
     var light: Color
     var dark: Color
     var diameter: CGFloat
@@ -441,50 +476,134 @@ struct GalaxyProceduralPlanet: View {
                 .fill(RadialGradient(
                     stops: [
                         .init(color: light, location: 0),
-                        .init(color: dark, location: 0.72),
-                        .init(color: dark.opacity(0.85),
+                        .init(color: dark, location: 0.78),
+                        .init(color: dark.opacity(0.9),
                               location: 1),
                     ],
-                    center: UnitPoint(x: 0.32, y: 0.28),
+                    center: UnitPoint(x: 0.34, y: 0.30),
                     startRadius: 0,
-                    endRadius: diameter * 0.85))
-            // 斑点（クレーター／雲の帯の代わり）
-            Ellipse()
-                .fill(Color.white.opacity(0.16))
-                .frame(width: diameter * 0.52,
-                       height: diameter * 0.16)
-                .offset(x: -diameter * 0.10,
-                        y: -diameter * 0.16)
-                .blur(radius: diameter * 0.05)
-            Ellipse()
-                .fill(Color.black.opacity(0.18))
-                .frame(width: diameter * 0.62,
-                       height: diameter * 0.18)
-                .offset(x: diameter * 0.08,
-                        y: diameter * 0.14)
-                .blur(radius: diameter * 0.06)
-            Circle()
-                .fill(Color.white.opacity(0.20))
-                .frame(width: diameter * 0.20,
-                       height: diameter * 0.20)
-                .offset(x: diameter * 0.18,
-                        y: -diameter * 0.24)
-                .blur(radius: diameter * 0.04)
-            Circle()
-                .fill(Color.black.opacity(0.16))
-                .frame(width: diameter * 0.26,
-                       height: diameter * 0.26)
-                .offset(x: -diameter * 0.22,
-                        y: diameter * 0.24)
-                .blur(radius: diameter * 0.05)
+                    endRadius: diameter * 0.9))
+            surface
         }
         .frame(width: diameter, height: diameter)
         .clipShape(Circle())
         .overlay {
-            Circle().stroke(Color.white.opacity(0.20),
-                            lineWidth: 0.8)
+            Circle().stroke(Color.white.opacity(0.14),
+                            lineWidth: 0.6)
         }
         .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var surface: some View {
+        switch kind {
+        case .gasGiant:
+            // 緯度方向の縞（帯ごとに濃淡と太さを変える）
+            ZStack {
+                ForEach(
+                    [(-0.34, 0.10, 0.16), (-0.20, 0.07, 0.10),
+                     (-0.08, 0.12, 0.20), (0.05, 0.06, 0.08),
+                     (0.16, 0.11, 0.18), (0.30, 0.08, 0.12)],
+                    id: \.0) { band in
+                    Ellipse()
+                        .fill(Color.black.opacity(band.2))
+                        .frame(width: diameter * 1.05,
+                               height: diameter * band.1)
+                        .offset(y: diameter * band.0)
+                        .blur(radius: diameter * 0.03)
+                }
+                // 大赤斑風の渦
+                Ellipse()
+                    .fill(Color(red: 0.72, green: 0.36,
+                                blue: 0.24).opacity(0.55))
+                    .frame(width: diameter * 0.30,
+                           height: diameter * 0.17)
+                    .offset(x: diameter * 0.14,
+                            y: diameter * 0.13)
+                    .blur(radius: diameter * 0.02)
+            }
+        case .rocky:
+            // クレーター（影の円＋光の縁をずらして重ねる）
+            ZStack {
+                ForEach(
+                    [(-0.20, -0.14, 0.20), (0.16, -0.26, 0.13),
+                     (0.24, 0.10, 0.17), (-0.08, 0.22, 0.12),
+                     (-0.30, 0.16, 0.09), (0.02, -0.02, 0.08)],
+                    id: \.0) { crater in
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(0.20))
+                            .frame(
+                                width: diameter * crater.2,
+                                height: diameter * crater.2)
+                            .offset(
+                                x: diameter * crater.2 * 0.10,
+                                y: diameter * crater.2 * 0.10)
+                        Circle()
+                            .stroke(Color.white.opacity(0.28),
+                                    lineWidth: 1)
+                            .frame(
+                                width: diameter * crater.2,
+                                height: diameter * crater.2)
+                    }
+                    .offset(x: diameter * crater.0,
+                            y: diameter * crater.1)
+                }
+                // 海（暗い平原）
+                Ellipse()
+                    .fill(Color.black.opacity(0.16))
+                    .frame(width: diameter * 0.55,
+                           height: diameter * 0.42)
+                    .offset(x: -diameter * 0.16,
+                            y: -diameter * 0.10)
+                    .blur(radius: diameter * 0.06)
+            }
+        case .ice:
+            // 淡い縞と、極の明るさ。模様は最小限に
+            ZStack {
+                ForEach(
+                    [(-0.22, 0.09, 0.10), (0.02, 0.07, 0.07),
+                     (0.24, 0.10, 0.12)],
+                    id: \.0) { band in
+                    Ellipse()
+                        .fill(Color.white.opacity(band.2))
+                        .frame(width: diameter * 1.05,
+                               height: diameter * band.1)
+                        .offset(y: diameter * band.0)
+                        .blur(radius: diameter * 0.04)
+                }
+                Ellipse()
+                    .fill(Color.white.opacity(0.35))
+                    .frame(width: diameter * 0.42,
+                           height: diameter * 0.16)
+                    .offset(y: -diameter * 0.40)
+                    .blur(radius: diameter * 0.04)
+            }
+        case .desert:
+            // 地形の濃淡（暗い高地・明るい砂塵）と極冠
+            ZStack {
+                Ellipse()
+                    .fill(Color.black.opacity(0.20))
+                    .frame(width: diameter * 0.72,
+                           height: diameter * 0.34)
+                    .offset(x: diameter * 0.06,
+                            y: diameter * 0.16)
+                    .blur(radius: diameter * 0.07)
+                Ellipse()
+                    .fill(Color.white.opacity(0.14))
+                    .frame(width: diameter * 0.50,
+                           height: diameter * 0.26)
+                    .offset(x: -diameter * 0.18,
+                            y: -diameter * 0.14)
+                    .blur(radius: diameter * 0.06)
+                Ellipse()
+                    .fill(Color.white.opacity(0.75))
+                    .frame(width: diameter * 0.30,
+                           height: diameter * 0.12)
+                    .offset(y: -diameter * 0.44)
+                    .blur(radius: diameter * 0.02)
+            }
+        }
     }
 }
 

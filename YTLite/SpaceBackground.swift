@@ -698,50 +698,62 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
 }
 
 /// 惑星化したアートワークへ重ねる球面シェーディング。
-/// 左上からの光で明暗境界を作り、縁に大気のリムライト、
-/// 影側に星雲色の微光を入れる。円形に切り抜かれた
+/// 光源は左上方向で全惑星共通。ターミネーター
+/// （昼夜境界）は大気の散乱で柔らかく、夜側は
+/// ほぼ真っ暗に地球照程度の微光だけ残す。大気の
+/// リムは薄く、昼側だけに付く。円形に切り抜かれた
 /// アートワークの上に重ねて使う
 struct SpacePlanetShade: View {
     var glowColor: Color
 
     var body: some View {
         ZStack {
-            // 明暗境界（左上=昼、右下=夜）
+            // 明暗境界（左上=昼、右下=夜）。昼側の
+            // 持ち上げは僅かに、夜側は深く落とす
             Ellipse()
                 .fill(RadialGradient(
                     stops: [
-                        .init(color: .white.opacity(0.20),
+                        .init(color: .white.opacity(0.10),
                               location: 0),
-                        .init(color: .clear, location: 0.45),
-                        .init(color: .black.opacity(0.28),
-                              location: 0.78),
-                        .init(color: .black.opacity(0.62),
+                        .init(color: .clear, location: 0.38),
+                        .init(color: .black.opacity(0.20),
+                              location: 0.66),
+                        .init(color: .black.opacity(0.55),
+                              location: 0.86),
+                        .init(color: .black.opacity(0.80),
                               location: 1),
                     ],
-                    center: UnitPoint(x: 0.32, y: 0.28),
-                    startRadius: 0, endRadius: 260))
+                    center: UnitPoint(x: 0.30, y: 0.26),
+                    startRadius: 0, endRadius: 300))
+            // 夜側の地球照（星雲色のごく弱い反射）
+            Ellipse()
+                .fill(LinearGradient(
+                    colors: [.clear,
+                             glowColor.opacity(0.07)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing))
             // 大気のリムライト。blurの代わりに太く薄い
             // 線と細く濃い線の二重描きで柔らかさを出す
             // （オフスクリーン描画を避ける）
             Ellipse()
                 .stroke(LinearGradient(
-                    colors: [glowColor.opacity(0.35),
-                             glowColor.opacity(0.10),
-                             Color.white.opacity(0.02)],
+                    colors: [glowColor.opacity(0.18),
+                             glowColor.opacity(0.05),
+                             Color.clear],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing),
-                        lineWidth: 4)
+                        lineWidth: 2.5)
             Ellipse()
                 .stroke(LinearGradient(
-                    colors: [glowColor.opacity(0.95),
-                             glowColor.opacity(0.25),
-                             Color.white.opacity(0.05)],
+                    colors: [glowColor.opacity(0.55),
+                             glowColor.opacity(0.14),
+                             Color.clear],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing),
-                        lineWidth: 2)
+                        lineWidth: 1.2)
             Ellipse()
-                .stroke(Color.white.opacity(0.35),
-                        lineWidth: 0.7)
+                .stroke(Color.white.opacity(0.16),
+                        lineWidth: 0.5)
         }
         .allowsHitTesting(false)
     }
@@ -765,9 +777,9 @@ struct SpacePlanetGlow: View {
                 stops: [
                     .init(color: color.opacity(opacity),
                           location: 0),
-                    .init(color: color.opacity(opacity * 0.45),
+                    .init(color: color.opacity(opacity * 0.32),
                           location: 0.42),
-                    .init(color: color.opacity(opacity * 0.14),
+                    .init(color: color.opacity(opacity * 0.07),
                           location: 0.72),
                     .init(color: .clear, location: 1),
                 ],
