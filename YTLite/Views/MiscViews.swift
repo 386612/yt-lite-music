@@ -974,8 +974,11 @@ struct SettingsSheetView: View {
     private var musicArtworkMatchAspect = false
     @AppStorage(Settings.musicAmbientBackgroundKey)
     private var musicAmbientBackground = true
-    @AppStorage(Settings.spaceModeKey)
-    private var spaceMode = false
+    /// スペースモードのトグル表示値。保存値は切替演出の
+    /// フラッシュ瞬間にRootViewが書き換えるため、ここは
+    /// 表示用に持ち、操作時は切替要求だけを出す
+    @State private var spaceMode = Settings.spaceMode
+    @State private var spaceSwitchTask: Task<Void, Never>?
     @AppStorage(Settings.musicArtworkAnimationKey)
     private var musicArtworkAnimation = true
     @AppStorage(Settings.artworkTransitionKey)
@@ -2236,6 +2239,32 @@ struct SettingsSheetView: View {
     }
 
 
+    /// スペースモード切替の予約。トグルの惑星つまみが
+    /// 滑るのを見せてからシートを閉じ、閉じ切ってから
+    /// RootViewへ切替演出を要求する。予約中に戻したら
+    /// 取り消す。演出後に設定へは戻らない（切替先の
+    /// 画面を見せるのが演出の目的のため）
+    private func scheduleSpaceModeSwitch(to value: Bool) {
+        spaceSwitchTask?.cancel()
+        guard value != Settings.spaceMode else { return }
+        spaceSwitchTask = Task { @MainActor in
+            try? await Task.sleep(
+                nanoseconds: 380_000_000)
+            // 説明シートを読んでいる間は閉じない
+            while settingsInfo != nil {
+                try? await Task.sleep(
+                    nanoseconds: 200_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            guard !Task.isCancelled else { return }
+            dismiss()
+            try? await Task.sleep(
+                nanoseconds: 320_000_000)
+            guard !Task.isCancelled else { return }
+            SpaceModeSwitchCenter.shared.request(value)
+        }
+    }
+
     // MARK: 表示
 
     // 表示ページは項目が多いため、外観／フィードと起動／
@@ -2243,15 +2272,90 @@ struct SettingsSheetView: View {
     private var displaySection: some View {
         Group {
             Section(LK("外観")) {
-                Toggle(isOn: $spaceMode) {
+                HStack(spacing: 10) {
+                    // 惑星アイコン。ONで光って少し大きくなる
+                    ZStack {
+                        Circle()
+                            .fill(RadialGradient(
+                                colors: [
+                                    Color(red: 1.0, green: 0.88,
+                                          blue: 0.66),
+                                    Color(red: 1.0, green: 0.48,
+                                          blue: 0.35),
+                                    Color(red: 0.55, green: 0.20,
+                                          blue: 0.70),
+                                ],
+                                center: UnitPoint(x: 0.32,
+                                                  y: 0.30),
+                                startRadius: 1, endRadius: 16))
+                            .frame(width: 26, height: 26)
+                        Ellipse()
+                            .stroke(Color.white.opacity(
+                                spaceMode ? 0.9 : 0.4),
+                                    lineWidth: 1.6)
+                            .frame(width: 37, height: 11)
+                            .rotationEffect(.degrees(-16))
+                    }
+                    .scaleEffect(spaceMode ? 1.12 : 0.92)
+                    .shadow(color: spaceMode
+                            ? Color(red: 0.85, green: 0.40,
+                                    blue: 0.95).opacity(0.8)
+                            : .clear,
+                            radius: 9)
+                    .animation(.spring(response: 0.42,
+                                       dampingFraction: 0.65),
+                               value: spaceMode)
+                    .accessibilityHidden(true)
                     HStack(spacing: 2) {
                         Text(verbatim: L("スペースモード"))
+                            .fontWeight(spaceMode
+                                        ? .semibold : .regular)
                         SettingsInfoButton {
                             settingsInfo = SettingsInfo(
                                 title: L("スペースモード"),
-                                message: L("ONにするとタブが無くなり、銀河マップを起点に惑星をタップしてワープ移動する宇宙UIになります。背景は星空と星雲、アートワークは惑星として浮かび、星雲の色は再生中の曲に合わせ、低音で脈打ち、ビートで流れ星が流れます。描画負荷が増えるため、発熱や電池消費が気になる場合はOFFにしてください。"))
+                                message: L("ONにするとタブが無くなり、銀河マップを起点に惑星をタップしてワープ移動する宇宙UIになります。背景は星空と星雲、アートワークは惑星として浮かび、星雲の色は再生中の曲に合わせ、低音で脈打ち、ビートで流れ星が流れます。切り替えると設定シートが閉じて切替演出が流れます。描画負荷が増えるため、発熱や電池消費が気になる場合はOFFにしてください。"))
                         }
                     }
+                    Spacer()
+                    Toggle("", isOn: $spaceMode)
+                        .labelsHidden()
+                        .toggleStyle(SpaceModeToggleStyle())
+                }
+                // ONの間、行の背景に星雲と星を敷く
+                .listRowBackground(
+                    ZStack {
+                        if spaceMode {
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.10, green: 0.08,
+                                          blue: 0.32),
+                                    Color(red: 0.28, green: 0.10,
+                                          blue: 0.42),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing)
+                            ForEach(0..<16, id: \.self) { index in
+                                Circle()
+                                    .fill(Color.white.opacity(
+                                        0.35 + 0.55
+                                        * abs(sin(Double(index)
+                                                  * 1.7))))
+                                    .frame(width: 2, height: 2)
+                                    .offset(
+                                        x: -150 + CGFloat(
+                                            (index * 47) % 300),
+                                        y: CGFloat(
+                                            (index * 29) % 36)
+                                            - 18)
+                            }
+                        } else {
+                            YTColor.surface
+                        }
+                    }
+                    .animation(.easeInOut(duration: 0.35),
+                               value: spaceMode))
+                .onChange(of: spaceMode) { _, value in
+                    scheduleSpaceModeSwitch(to: value)
                 }
                 Picker(LK("テーマ"), selection: $themeMode) {
                     Text(verbatim: L("ダーク")).tag("dark")

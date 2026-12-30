@@ -37,6 +37,15 @@ struct RootView: View {
     @State private var isWarping = false
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    /// スペースモード切替の要求受け口（設定シートの
+    /// トグルから来る。演出のフラッシュ瞬間に実切替）
+    @ObservedObject private var spaceSwitchCenter =
+        SpaceModeSwitchCenter.shared
+    /// 切替演出の状態。targetがnilの間は演出なし
+    /// （起動時に既にONでも演出は出ない）
+    @State private var spaceTransitionTarget: Bool?
+    @State private var spaceTransitionStart = Date()
+    @State private var spaceTransitionDuration: Double = 1.4
 
     private enum SpaceScreen: Equatable {
         case map
@@ -506,6 +515,47 @@ struct RootView: View {
         }
     }
 
+    /// スペースモード切替演出を再生する。実切替
+    /// （保存値の書き換え）はフラッシュの瞬間に行い、
+    /// 演出中の再要求は受け口側で無視される。
+    /// Reduce Motion時は短いフェードだけにする
+    private func startSpaceModeTransition(to target: Bool) {
+        guard spaceTransitionTarget == nil,
+              target != spaceMode else {
+            spaceSwitchCenter.finish()
+            return
+        }
+        // 検索キーボードを出したまま切り替えない
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil, from: nil, for: nil)
+        let duration = reduceMotion
+            ? 0.45 : (target ? 1.4 : 0.9)
+        spaceTransitionDuration = duration
+        spaceTransitionStart = Date()
+        spaceTransitionTarget = target
+        let switchDelay = duration
+            * SpaceModeTransitionOverlay
+                .switchPoint(target: target)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds:
+                UInt64(switchDelay * 1_000_000_000))
+            // フラッシュの瞬間に実UIを切り替える。
+            // spaceModeのonChangeで銀河マップ初期化と
+            // 背景描画の同期が走る
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                spaceMode = target
+            }
+            try? await Task.sleep(nanoseconds:
+                UInt64((duration - switchDelay + 0.05)
+                       * 1_000_000_000))
+            spaceTransitionTarget = nil
+            spaceSwitchCenter.finish()
+        }
+    }
+
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             // Musicの背景は各タブと再生画面側が持つ。
@@ -604,6 +654,19 @@ struct RootView: View {
                     .zIndex(30)
             }
 
+            // スペースモード切替専用演出。最前面で
+            // タップも吸収し、フラッシュの瞬間に
+            // 下のUIが切り替わる
+            if let target = spaceTransitionTarget {
+                SpaceModeTransitionOverlay(
+                    target: target,
+                    startDate: spaceTransitionStart,
+                    duration: spaceTransitionDuration,
+                    reduceMotion: reduceMotion)
+                    .zIndex(40)
+                    .transition(.identity)
+            }
+
         }
         .background(spaceMode ? Color.black
                     : YTColor.background)
@@ -623,6 +686,11 @@ struct RootView: View {
                 spaceScreen = .map
             }
             syncGalaxyMapVisible()
+        }
+        .onChange(of: spaceSwitchCenter.pendingTarget) {
+            _, target in
+            guard let target else { return }
+            startSpaceModeTransition(to: target)
         }
         .onOpenURL { url in
             // Musicウィジェットのタップ（ytlitemusic://music）。
