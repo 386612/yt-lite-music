@@ -783,8 +783,8 @@ struct SolarSystemView: View {
         .zIndex(2)
         .accessibilityLabel(
             track.map {
-                "\($0.title)、\(L(player.isPlaybackActive
-                    ? "一時停止" : "再生"))"
+                $0.title + "、" + L(player.isPlaybackActive
+                    ? "一時停止" : "再生")
             } ?? L("再生中の曲がありません"))
     }
 
