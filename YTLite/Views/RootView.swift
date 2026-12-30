@@ -12,17 +12,23 @@ struct RootView: View {
     @State private var previousTab = 0
     @State private var showCreateSheet = false
     /// Music専用UI表示中か（ホーム左上ロゴで切替）。
-    /// 起動時は設定→表示の「起動画面」に従う
-    @State private var musicMode = Settings.startScreenIsMusic
+    /// 起動時は設定→表示の「起動画面」に従う。
+    /// Music専用版（MUSIC_ONLY）は常時Musicで、
+    /// YTLite側へ戻る経路自体を持たない
+    @State private var musicMode =
+        AppVariant.isMusicOnly || Settings.startScreenIsMusic
     /// 一度でもMusicを開いたら階層に残す（キュー再生の次曲送りを
     /// 通常UIへ戻っても続けるため。表示はopacityで切り替える）。
     /// 起動画面がMusicの時は最初から開いた扱いにする
-    @State private var musicOpened = Settings.startScreenIsMusic
+    @State private var musicOpened =
+        AppVariant.isMusicOnly || Settings.startScreenIsMusic
     /// 一度でもYTLiteを開いたら階層に残す（musicOpenedの
     /// 対称形）。起動画面がMusicの時は、初回切替まで
-    /// YTLite各タブの中身を作らず、裏での取得を避ける
+    /// YTLite各タブの中身を作らず、裏での取得を避ける。
+    /// Music専用版では開いた扱いにせず、YTLite各タブの
+    /// 中身（取得含む）を最後まで作らない
     @State private var ytliteOpened =
-        !Settings.startScreenIsMusic
+        !AppVariant.isMusicOnly && !Settings.startScreenIsMusic
     /// Musicのナビゲーション状態だけを購読する（タブ選択・
     /// 詳細表示をタブバーへ反映するため）。検索入力や再生画面
     /// プルでRoot全体が再評価されないよう、MusicState全体は
@@ -914,9 +920,11 @@ struct RootView: View {
             openMusicForShortcutIfNeeded()
         }
         .onOpenURL { url in
-            // Musicウィジェットのタップ（ytlite://music）。
-            // Musicへ切り替え、曲があれば再生画面を開く
-            guard url.scheme == "ytlite",
+            // Musicウィジェットのタップ
+            // （通常版ytlite://music／Music専用版
+            // ytlitemusic://music）。Musicへ切り替え、
+            // 曲があれば再生画面を開く
+            guard url.scheme == AppVariant.urlScheme,
                   url.host == "music" else { return }
             musicOpened = true
             withAnimation(.easeInOut(duration: 0.25)) {

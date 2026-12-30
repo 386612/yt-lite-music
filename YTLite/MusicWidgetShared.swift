@@ -21,6 +21,31 @@ import WidgetKit
 /// embedded.mobileprovision）から実際のIDを読む
 /// （宣言したIDそのままだと共有コンテナが一致しない）。
 
+/// ビルド種別。通常版（YTLite）とMusic専用版
+/// （YTLiteMusic、music-onlyブランチで別ビルド）を
+/// 同じコードから作るための切替。Music専用版は
+/// コンパイル条件MUSIC_ONLY付きの別ターゲットで、
+/// bundle ID・App Group・URLスキーム・配布リリースを
+/// 通常版と分けて共存・非干渉にする
+enum AppVariant {
+    #if MUSIC_ONLY
+    static let isMusicOnly = true
+    #else
+    static let isMusicOnly = false
+    #endif
+
+    /// ウィジェットタップ等のURLスキーム
+    static let urlScheme =
+        isMusicOnly ? "ytlitemusic" : "ytlite"
+    /// entitlementsに宣言するApp Group ID
+    static let appGroupID = isMusicOnly
+        ? "group.com.386612.ytlite.music"
+        : "group.com.386612.ytlite"
+    /// 配布用固定リリースのタグ（更新確認もここを見る）
+    static let releaseTag = isMusicOnly
+        ? "ytlite-music-latest" : "ytlite-latest"
+}
+
 /// ウィジェットへ出す再生状態のスナップショット
 struct MusicWidgetState: Codable, Equatable {
     var hasTrack = false
@@ -434,7 +459,7 @@ struct MusicWidgetPlaylist: Codable, Equatable, Identifiable {
 
 enum MusicWidgetStore {
     /// entitlementsに宣言するApp Group ID
-    static let declaredGroupID = "group.com.386612.ytlite"
+    static let declaredGroupID = AppVariant.appGroupID
     private static let stateKey = "ytlite.musicWidgetState"
     private static let playlistsKey =
         "ytlite.musicWidgetPlaylists"

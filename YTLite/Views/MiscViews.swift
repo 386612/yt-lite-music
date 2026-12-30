@@ -3997,7 +3997,9 @@ struct SettingsSheetView: View {
                     NavigationLink(L("アカウント")) { SettingsAccountPage(sheet: self) }
                     NavigationLink(L("再生")) { SettingsPlaybackPage(sheet: self) }
                     NavigationLink(L("表示")) { SettingsDisplayPage(sheet: self) }
-                    NavigationLink(L("ショート")) { SettingsShortsPage(sheet: self) }
+                    if !AppVariant.isMusicOnly {
+                        NavigationLink(L("ショート")) { SettingsShortsPage(sheet: self) }
+                    }
                     NavigationLink(L("音楽")) { SettingsMusicPage(sheet: self) }
                     NavigationLink(L("ウィジェット")) { SettingsWidgetPage(sheet: self) }
                     NavigationLink(L("その他")) { SettingsOtherPage(sheet: self) }
@@ -4064,7 +4066,9 @@ struct SettingsSheetView: View {
     fileprivate var playbackPage: some View {
         Form {
             playbackSection
-            danmakuSection
+            if !AppVariant.isMusicOnly {
+                danmakuSection
+            }
             botSection
         }
         .animation(.easeInOut(duration: 0.2), value: danmakuDefault)
@@ -4081,7 +4085,9 @@ struct SettingsSheetView: View {
     fileprivate var displayPage: some View {
         Form {
             displaySection
-            dearrowSponsorSection
+            if !AppVariant.isMusicOnly {
+                dearrowSponsorSection
+            }
         }
         .animation(.easeInOut(duration: 0.2), value: sponsorBlock)
         .animation(.easeInOut(duration: 0.2), value: liquidGlass)
@@ -4273,7 +4279,9 @@ struct SettingsSheetView: View {
                 NavigationLink(L("実験")) { SettingsExperimentPage(sheet: self) }
             }
             downloadSection
-            historySection
+            if !AppVariant.isMusicOnly {
+                historySection
+            }
             otherSection
         }
         .scrollContentBackground(.hidden)
@@ -5153,6 +5161,7 @@ struct SettingsSheetView: View {
 
     private var playbackSection: some View {
         Section(LK("再生")) {
+          if !AppVariant.isMusicOnly {
             Picker(LK("デフォルト画質"), selection: $defaultQuality) {
                 ForEach(qualityOptions, id: \.self) { height in
                     Text(height == 0 ? L("自動") : "\(height)p").tag(height)
@@ -5177,6 +5186,7 @@ struct SettingsSheetView: View {
                 .onChange(of: startupQualityCap) { _, value in
                     Settings.startupQualityCap = value
                 }
+          }
             Picker(LK("デフォルト速度"), selection: $defaultRate) {
                 ForEach(rateOptions, id: \.self) { rate in
                     Text(rate == 1.0 ? L("標準") : "\(rate.formatted())x").tag(rate)
@@ -5193,7 +5203,7 @@ struct SettingsSheetView: View {
                 .onChange(of: backgroundPlayback) { _, value in
                     Settings.backgroundPlayback = value
                 }
-            if backgroundPlayback {
+            if backgroundPlayback, !AppVariant.isMusicOnly {
                 Toggle(LK("自動PiP"), isOn: $autoPiP)
                     .onChange(of: autoPiP) { _, value in
                         Settings.autoPiP = value
@@ -5215,6 +5225,7 @@ struct SettingsSheetView: View {
                         .playback, mode: .moviePlayback,
                         options: value ? [.mixWithOthers] : [])
                 }
+          if !AppVariant.isMusicOnly {
             Toggle(LK("字幕"), isOn: $captionsDefault)
                 .onChange(of: captionsDefault) { _, value in
                     Settings.captionsDefault = value
@@ -5231,6 +5242,7 @@ struct SettingsSheetView: View {
                     }
                 }
             }
+          }
         }
     }
 
@@ -5273,6 +5285,9 @@ struct SettingsSheetView: View {
                 Text(verbatim: L("256kbps以下")).tag(256)
                 Text(verbatim: L("128kbps以下")).tag(128)
                 Text(verbatim: L("64kbps以下")).tag(64)
+            }
+            .onChange(of: musicAudioQuality) { _, value in
+                Settings.musicAudioQualityKbps = value
             }
         }
     }
@@ -5462,6 +5477,7 @@ struct SettingsSheetView: View {
                         Text("clear").tag("clear")
                     }
                 }
+              if !AppVariant.isMusicOnly {
                 HStack {
                     Text(verbatim: L("左上ロゴ文字"))
                     Spacer()
@@ -5469,6 +5485,7 @@ struct SettingsSheetView: View {
                         .multilineTextAlignment(.trailing)
                         .autocorrectionDisabled()
                 }
+              }
                 Picker(LK("アプリアイコン"), selection: $appIcon) {
                     Text(verbatim: L("デフォルト")).tag("default")
                     Text(verbatim: L("赤丸")).tag("circle")
@@ -5497,7 +5514,9 @@ struct SettingsSheetView: View {
                         .font(.caption).foregroundColor(.gray)
                 }
             }
-            Section(LK("フィードと起動")) {
+            Section(LK(AppVariant.isMusicOnly
+                       ? "起動" : "フィードと起動")) {
+              if !AppVariant.isMusicOnly {
                 Picker(LK("フィード密度"), selection: $feedDensity) {
                     Text(verbatim: L("標準")).tag("standard")
                     Text(verbatim: L("コンパクト")).tag("compact")
@@ -5506,6 +5525,7 @@ struct SettingsSheetView: View {
                     Text("YTLite").tag("ytlite")
                     Text("Music").tag("music")
                 }
+              }
                 Toggle(isOn: $initialMusicTabIsLibrary) {
                     HStack(spacing: 2) {
                         Text(verbatim: L("初期タブをライブラリにする"))
@@ -5516,12 +5536,14 @@ struct SettingsSheetView: View {
                         }
                     }
                 }
+              if !AppVariant.isMusicOnly {
                 Picker(LK("切替アニメーション"),
                        selection: $modeSwitchAnimation) {
                     Text(verbatim: L("フェード")).tag("fade")
                     Text(verbatim: L("円形")).tag("circle")
                     Text(verbatim: L("なし")).tag("none")
                 }
+              }
             }
             Section(LK("言語")) {
                 Picker(LK("言語"), selection: $appLanguage) {
@@ -5636,6 +5658,7 @@ struct SettingsSheetView: View {
 
     private var downloadSection: some View {
         Section {
+          if !AppVariant.isMusicOnly {
             Picker(LK("画質"), selection: $downloadQuality) {
                 Text(verbatim: L("高画質")).tag("high")
                 Text(verbatim: L("標準")).tag("standard")
@@ -5643,6 +5666,7 @@ struct SettingsSheetView: View {
             .onChange(of: downloadQuality) { _, value in
                 Settings.downloadQuality = value
             }
+          }
             Toggle(LK("プレイリスト曲をキャッシュ"),
                    isOn: $musicCacheEnabled)
             .onChange(of: musicCacheEnabled) { _, enabled in
@@ -5805,7 +5829,7 @@ struct SettingsSheetView: View {
             if updateAvailable {
                 Button(L("リリースページを開く")) {
                     if let url = URL(string:
-                        "https://github.com/386612/yt-lite/releases/tag/ytlite-latest") {
+                        "https://github.com/386612/yt-lite/releases/tag/\(AppVariant.releaseTag)") {
                         openURL(url)
                     }
                 }
@@ -5846,7 +5870,7 @@ struct SettingsSheetView: View {
         Task { @MainActor in
             defer { updateChecking = false }
             guard let url = URL(string:
-                "https://github.com/386612/yt-lite/releases/download/ytlite-latest/apps.json")
+                "https://github.com/386612/yt-lite/releases/download/\(AppVariant.releaseTag)/apps.json")
             else {
                 updateMessage = L("更新を確認できませんでした。")
                 return

@@ -200,7 +200,8 @@ struct MusicWidgetView: View {
 
     var body: some View {
         content
-            .widgetURL(URL(string: "ytlite://music"))
+            .widgetURL(URL(string:
+                "\(AppVariant.urlScheme)://music"))
             .containerBackground(for: .widget) {
                 background
             }

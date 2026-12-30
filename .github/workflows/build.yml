@@ -1,10 +1,18 @@
-name: Build YTLite IPA
+name: Build YTLite Music IPA
+# Music専用版（music-onlyブランチ）のビルド。
+# ブランチごとにbuild.ymlの中身を分け、通常版
+# （main）とは別リリース（ytlite-music-latest）へ
+# 公開して互いに干渉しない。別ファイルにしないのは、
+# workflow_dispatch（レースrunのdispatch）が
+# デフォルトブランチに無いファイルでは使えないため。
+# mainのbuild.yml改善を取り込む時は、競合したら
+# Music側の差分（scheme・IPA名・タグ等）を残す
 # レースrunの識別用。手動実行は race が付かない
 run-name: Build ${{ inputs.runner || 'race-starter' }}${{ inputs.race && ' race' || '' }}
 
 on:
   push:
-    branches: [main]
+    branches: [music-only]
     paths-ignore:
       - '**.md'
   workflow_dispatch:
@@ -32,7 +40,7 @@ permissions:
 # push時のstarterは別グループにし、dispatchしたレースrunに
 # キャンセルされないようにする
 concurrency:
-  group: build-${{ github.ref }}-${{ github.event_name }}-${{ inputs.runner || 'starter' }}
+  group: build-music-${{ github.ref }}-${{ github.event_name }}-${{ inputs.runner || 'starter' }}
   cancel-in-progress: true
 
 jobs:
@@ -107,7 +115,7 @@ jobs:
           echo "version: $VERSION"
           xcodebuild \
             -project YTLite.xcodeproj \
-            -scheme YTLite \
+            -scheme YTLiteMusic \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
@@ -124,7 +132,7 @@ jobs:
           echo "app: $APP_PATH"
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          xcrun strip -x -S Payload/YTLite.app/YTLite
+          xcrun strip -x -S Payload/YTLiteMusic.app/YTLiteMusic
           # 未署名のままだとMach-Oにentitlements blobが無く、
           # SideStore/AltStore（AltSign）がApp Group等の要求を
           # 読み取れないため、ウィジェットと本体で共有コンテナが
@@ -132,24 +140,24 @@ jobs:
           # 埋め込み、インストール時に利用者の証明書で再署名させる。
           # stripの後・zipの前に、内側（appex）→外側（本体）の順で行う
           codesign --force --sign - \
-            --entitlements YTLiteWidget/YTLiteWidget.entitlements \
-            Payload/YTLite.app/PlugIns/YTLiteWidget.appex
+            --entitlements YTLiteWidget/YTLiteMusicWidget.entitlements \
+            Payload/YTLiteMusic.app/PlugIns/YTLiteMusicWidget.appex
           codesign --force --sign - \
-            --entitlements YTLite/YTLite.entitlements \
-            Payload/YTLite.app
+            --entitlements YTLite/YTLiteMusic.entitlements \
+            Payload/YTLiteMusic.app
           # 両方にApp Groupが入っていることを確認し、無ければ失敗させる
-          for TARGET in Payload/YTLite.app/PlugIns/YTLiteWidget.appex Payload/YTLite.app; do
+          for TARGET in Payload/YTLiteMusic.app/PlugIns/YTLiteMusicWidget.appex Payload/YTLiteMusic.app; do
             echo "entitlements: $TARGET"
             codesign -d --entitlements :- "$TARGET" 2>/dev/null
             codesign -d --entitlements :- "$TARGET" 2>/dev/null \
-              | grep -q 'group\.com\.386612\.ytlite'
+              | grep -q 'group\.com\.386612\.ytlite\.music'
           done
-          zip -qry YTLite.ipa Payload
-          ls -lh YTLite.ipa
+          zip -qry YTLiteMusic.ipa Payload
+          ls -lh YTLiteMusic.ipa
 
       # SideStore/AltStore用ソース（apps.json）もここで生成し、
       # IPAと一緒に固定リリースへ上書きする。ソースURLは
-      # https://github.com/386612/yt-lite/releases/download/ytlite-latest/apps.json
+      # https://github.com/386612/yt-lite/releases/download/ytlite-music-latest/apps.json
       # で、リポジトリへコミットしなくても毎ビルド最新になる
       - name: Publish to fixed release (overwrite)
         env:
@@ -167,7 +175,7 @@ jobs:
           # 先頭コミットだけだと説明から漏れる。
           # push時のstarterはビルド失敗でも成功扱いになるため、
           # レースrun（workflow_dispatch）の成功だけを見る
-          PREV_SHA=$(gh api "repos/$REPO/actions/workflows/build.yml/runs?status=success&event=workflow_dispatch&per_page=30" \
+          PREV_SHA=$(gh api "repos/$REPO/actions/workflows/build.yml/runs?status=success&event=workflow_dispatch&branch=music-only&per_page=30" \
             --jq "[.workflow_runs[] | select(.head_sha != \"$SHA\")] | first | .head_sha // empty" \
             2>/dev/null || true)
           if [ -n "$PREV_SHA" ]; then
@@ -186,9 +194,9 @@ jobs:
           repo = os.environ["REPO"]
           notes = os.environ.get("NOTES", "").strip()
           date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-          size = os.path.getsize("YTLite.ipa")
-          download_url = f"https://github.com/{repo}/releases/download/ytlite-latest/YTLite.ipa"
-          source_url = f"https://github.com/{repo}/releases/download/ytlite-latest/apps.json"
+          size = os.path.getsize("YTLiteMusic.ipa")
+          download_url = f"https://github.com/{repo}/releases/download/ytlite-music-latest/YTLiteMusic.ipa"
+          source_url = f"https://github.com/{repo}/releases/download/ytlite-music-latest/apps.json"
 
           # バージョンはビルド時のMARKETING_VERSION上書きと同じ
           # 0.4.<run_number> 形式にする（SideStoreがversionしか
@@ -202,19 +210,19 @@ jobs:
           except OSError:
               pass
 
-          # リポジトリのapps.jsonを雛形にし、無ければ最小構成から作る
+          # リポジトリのapps-music.jsonを雛形にし、無ければ最小構成から作る
           try:
-              with open("apps.json", encoding="utf-8") as f:
+              with open("apps-music.json", encoding="utf-8") as f:
                   data = json.load(f)
           except (OSError, ValueError):
               data = {
-                  "name": "YTLite",
-                  "identifier": "com.386612.ytlite.source",
+                  "name": "YTLite Music",
+                  "identifier": "com.386612.ytlite.music.source",
                   "apps": [{
-                      "name": "YTLite",
-                      "bundleIdentifier": "com.386612.ytlite",
+                      "name": "YTLite Music",
+                      "bundleIdentifier": "com.386612.ytlite.music",
                       "developerName": "386612",
-                      "subtitle": "軽量なYouTube / YouTube Musicクライアント",
+                      "subtitle": "軽量なYouTube Musicクライアント（Music専用版）",
                       "iconURL": f"https://raw.githubusercontent.com/{repo}/main/YTLite/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
                       "tintColor": "#FD0132",
                       "category": "entertainment",
@@ -260,11 +268,11 @@ jobs:
               f.write("\n")
           print(f"apps.json: version={version} build={os.environ['RUN_NUMBER']} size={size} date={date}")
           PY
-          TAG="ytlite-latest"
+          TAG="ytlite-music-latest"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "YTLite #${{ github.run_number }}" --notes "$NOTES" --prerelease
+            gh release edit "$TAG" --title "YTLite Music #${{ github.run_number }}" --notes "$NOTES" --prerelease
           else
-            gh release create "$TAG" --title "YTLite #${{ github.run_number }}" --notes "$NOTES" --prerelease --target "${{ github.sha }}"
+            gh release create "$TAG" --title "YTLite Music #${{ github.run_number }}" --notes "$NOTES" --prerelease --target "${{ github.sha }}"
           fi
           # レース相手も同時に公開しに来ると、--clobberの
           # 削除とアップロードが交錯してIPAだけ消えた状態に
@@ -286,12 +294,12 @@ jobs:
               done
             sleep 5
           fi
-          gh release upload "$TAG" YTLite.ipa apps.json --clobber
+          gh release upload "$TAG" YTLiteMusic.ipa apps.json --clobber
           # IPAが実際に付いたか確認し、無ければ一度だけ上げ直す
           if ! gh release view "$TAG" --json assets \
-              --jq '.assets[].name' | grep -qx 'YTLite.ipa'; then
-            echo "YTLite.ipa missing after upload, retrying"
-            gh release upload "$TAG" YTLite.ipa --clobber
+              --jq '.assets[].name' | grep -qx 'YTLiteMusic.ipa'; then
+            echo "YTLiteMusic.ipa missing after upload, retrying"
+            gh release upload "$TAG" YTLiteMusic.ipa --clobber
           fi
 
       # 公開後に残りのレースrunを止める
@@ -317,6 +325,6 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: YTLite-ipa
-          path: YTLite.ipa
+          name: YTLiteMusic-ipa
+          path: YTLiteMusic.ipa
 

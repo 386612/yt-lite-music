@@ -2119,9 +2119,12 @@ private struct MusicViewContent: View {
                 // 詳細表示中でもYTLiteへ戻る。openedListは保持し、
                 // Musicへ戻った時に詳細画面のままにする
                 // （詳細を閉じるのは左端スワイプ等）。
-                // 入る時（RootView側）と同じ0.25秒でフェードアウト
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    isPresented = false
+                // 入る時（RootView側）と同じ0.25秒でフェードアウト。
+                // Music専用版には戻り先が無いため何もしない
+                if !AppVariant.isMusicOnly {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        isPresented = false
+                    }
                 }
             } label: {
                 HStack(spacing: 5) {
