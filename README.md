@@ -23,8 +23,11 @@ SwiftUI 製、サードパーティ依存なし。バージョンは 0.4.\<CI �
 GitHub Actions で未署名 IPA をビルドし、固定リリース `ytlite-music-latest` に上書き公開する。
 LiveContainer／サイドロードで再署名して使う。
 
-AltStore／SideStore 用ソースは
-[yt-lite-source](https://github.com/386612/yt-lite-source) に通常版とまとめて掲載する。
+AltStore／SideStore 用ソースURL:
+
+```
+https://github.com/386612/yt-lite-music/releases/download/ytlite-music-latest/apps.json
+```
 
 Music ウィジェットを使う場合は、SideStore／AltStore のインストール時に
 **Keep App Extensions (Register App ID for Each Extension)** を選ぶこと。
