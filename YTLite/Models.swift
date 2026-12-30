@@ -159,10 +159,11 @@ enum Settings {
         set { setDiagBody(Diag.musicCache, newValue) }
     }
 
-    /// Music膜（Metal）レイヤーのMetal HUD表示
+    /// Metalレイヤー（膜・星空背景）のMetal HUD表示
     /// （設定→その他、デフォルトOFF）。
-    /// ONで膜レイヤーのdeveloperHUDPropertiesを
-    /// mode "default"、OFFで"disabled"にする
+    /// HUDはレイヤー単位の設定のため、全Metalレイヤーに
+    /// developerHUDPropertiesのmodeを適用する
+    /// （ONで"default"、OFFで"disabled"）
     static let metalHUDEnabledKey = "ytlite.metalHUD"
 
     /// 通信量HUD表示（設定→診断、デフォルトOFF）。

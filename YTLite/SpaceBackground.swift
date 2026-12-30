@@ -5,6 +5,18 @@ import MetalKit
 import QuartzCore
 import UIKit
 
+extension MTKView {
+    /// Metal HUDの表示可否はレイヤー単位の設定。
+    /// 膜と星空背景は重なり順・解像度・描画条件が
+    /// 違うためレイヤーは分けたまま、設定の適用だけ
+    /// ここに統一する。OFFではLC側でHUDが有効でも
+    /// そのレイヤーには出さない
+    func applyMetalHUD(enabled: Bool) {
+        (layer as? CAMetalLayer)?.developerHUDProperties =
+            ["mode": enabled ? "default" : "disabled"]
+    }
+}
+
 /// スペースモードの共有シーン状態。星雲の色・音反応・
 /// 流れ星をここで一元管理し、各タブと再生画面の
 /// SpaceBackgroundView（複数枚のMTKView）が同じ宇宙を
@@ -277,19 +289,14 @@ struct SpaceBackgroundView: UIViewRepresentable {
         // 1/4になり、通常操作・シート表示の引っかかり
         // （GPU飽和）が大きく減る
         view.contentScaleFactor = UIScreen.main.scale * 0.5
-        applyMetalHUD(to: view)
+        view.applyMetalHUD(enabled: metalHUDEnabled)
         return view
-    }
-
-    private func applyMetalHUD(to view: MTKView) {
-        (view.layer as? CAMetalLayer)?.developerHUDProperties =
-            ["mode": metalHUDEnabled ? "default" : "disabled"]
     }
 
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.activeProvider = activeProvider
         guard let metalView = view as? MTKView else { return }
-        applyMetalHUD(to: metalView)
+        metalView.applyMetalHUD(enabled: metalHUDEnabled)
         let targetScale = (metalView.window?.screen.scale
                            ?? UIScreen.main.scale) * 0.5
         if abs(metalView.contentScaleFactor

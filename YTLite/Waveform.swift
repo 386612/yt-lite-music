@@ -823,7 +823,7 @@ private struct NCSMembraneView: UIViewRepresentable {
         view.isOpaque = false
         view.backgroundColor = .clear
         view.layer.isOpaque = false
-        applyMetalHUD(to: view)
+        view.applyMetalHUD(enabled: metalHUD)
         view.preferredFramesPerSecond = fps.rawValue
         view.enableSetNeedsDisplay = false
         view.isPaused = !isActive
@@ -840,13 +840,8 @@ private struct NCSMembraneView: UIViewRepresentable {
         return view
     }
 
-    private func applyMetalHUD(to view: MTKView) {
-        (view.layer as? CAMetalLayer)?.developerHUDProperties =
-            ["mode": metalHUD ? "default" : "disabled"]
-    }
-
     func updateUIView(_ view: MTKView, context: Context) {
-        applyMetalHUD(to: view)
+        view.applyMetalHUD(enabled: metalHUD)
         if view.preferredFramesPerSecond != fps.rawValue {
             view.preferredFramesPerSecond = fps.rawValue
         }
