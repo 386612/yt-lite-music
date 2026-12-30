@@ -16,6 +16,8 @@ enum L10n {
     static let en: [String: String] = [
         "AirPlay": "AirPlay",
         "Music": "Music",
+        "スペースモード": "Space Mode",
+        "ONにすると、ホーム・探す・ライブラリ・再生画面の背景が星空と星雲になり、アートワークが惑星として浮かびます。星雲の色は再生中の曲のアートワークに合わせ、低音で脈打ち、ビートで流れ星が流れます。描画負荷が増えるため、発熱や電池消費が気になる場合はOFFにしてください。": "When on, the Home, Search, Library, and Now Playing backgrounds become a starfield with nebulae, and the artwork floats as a planet. The nebula colors follow the playing song's artwork, pulsing with the bass and sending shooting stars on the beat. Rendering load increases, so turn it off if heat or battery use is a concern.",
         "ONにすると他アプリの音声と同時に再生できるが、ロック画面やコントロールセンターのNowPlaying表示とリモコン操作が出なくなる。": "When ON, audio can play at the same time as other apps, but Now Playing on the Lock Screen and Control Center and remote controls will not appear.",
         "あと%@分": "%@ min left",
         "あと%@時間": "%@ hours left",

@@ -974,6 +974,8 @@ struct SettingsSheetView: View {
     private var musicArtworkMatchAspect = false
     @AppStorage(Settings.musicAmbientBackgroundKey)
     private var musicAmbientBackground = true
+    @AppStorage(Settings.spaceModeKey)
+    private var spaceMode = false
     @AppStorage(Settings.musicArtworkAnimationKey)
     private var musicArtworkAnimation = true
     @AppStorage(Settings.artworkTransitionKey)
@@ -2241,6 +2243,16 @@ struct SettingsSheetView: View {
     private var displaySection: some View {
         Group {
             Section(LK("外観")) {
+                Toggle(isOn: $spaceMode) {
+                    HStack(spacing: 2) {
+                        Text(verbatim: L("スペースモード"))
+                        SettingsInfoButton {
+                            settingsInfo = SettingsInfo(
+                                title: L("スペースモード"),
+                                message: L("ONにすると、ホーム・探す・ライブラリ・再生画面の背景が星空と星雲になり、アートワークが惑星として浮かびます。星雲の色は再生中の曲のアートワークに合わせ、低音で脈打ち、ビートで流れ星が流れます。描画負荷が増えるため、発熱や電池消費が気になる場合はOFFにしてください。"))
+                        }
+                    }
+                }
                 Picker(LK("テーマ"), selection: $themeMode) {
                     Text(verbatim: L("ダーク")).tag("dark")
                     Text("QLED").tag("qled")

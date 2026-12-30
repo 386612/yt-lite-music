@@ -522,6 +522,17 @@ enum Settings {
     static let musicAmbientBackgroundKey =
         "ytlite.musicAmbientBackground"
 
+    /// スペースモード（デフォルトOFF）。ONでホーム／
+    /// 探す／ライブラリ／再生画面の背景が星空＋星雲に
+    /// なり、アートワークが惑星表示になる
+    static let spaceModeKey = "ytlite.spaceMode"
+
+    static var spaceMode: Bool {
+        get { UserDefaults.standard.bool(forKey: spaceModeKey) }
+        set { UserDefaults.standard.set(newValue,
+                                        forKey: spaceModeKey) }
+    }
+
     /// プレイリストアイコンを再生中の曲に追従させる
     /// （デフォルトOFF）。ONの間は再生元プレイリストの
     /// アイコンが再生中の曲のアートワークにフェードで
