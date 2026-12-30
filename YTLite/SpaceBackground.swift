@@ -239,6 +239,11 @@ struct SpaceBackgroundView: UIViewRepresentable {
     /// drawのたびに読む可否判定。SwiftUIの再評価を
     /// 待たずにタブ切替・展開度へ追従するため
     var activeProvider: (() -> Bool)?
+    /// Metal HUD表示（設定→その他）。膜レイヤーと
+    /// 同じく、OFFではLC側でHUDが有効でもこの
+    /// レイヤーには出さない
+    @AppStorage(Settings.metalHUDEnabledKey)
+    private var metalHUDEnabled = false
 
     func makeCoordinator() -> SpaceRenderer {
         SpaceRenderer()
@@ -272,12 +277,19 @@ struct SpaceBackgroundView: UIViewRepresentable {
         // 1/4になり、通常操作・シート表示の引っかかり
         // （GPU飽和）が大きく減る
         view.contentScaleFactor = UIScreen.main.scale * 0.5
+        applyMetalHUD(to: view)
         return view
+    }
+
+    private func applyMetalHUD(to view: MTKView) {
+        (view.layer as? CAMetalLayer)?.developerHUDProperties =
+            ["mode": metalHUDEnabled ? "default" : "disabled"]
     }
 
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.activeProvider = activeProvider
         guard let metalView = view as? MTKView else { return }
+        applyMetalHUD(to: metalView)
         let targetScale = (metalView.window?.screen.scale
                            ?? UIScreen.main.scale) * 0.5
         if abs(metalView.contentScaleFactor
