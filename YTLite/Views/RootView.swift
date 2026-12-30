@@ -30,8 +30,9 @@ struct RootView: View {
     /// 太陽系シミュレーションを航行するUIに差し替える
     @AppStorage(Settings.spaceModeKey)
     private var spaceMode = false
-    /// 惑星に追従して浮遊パネルを表示中の星系
-    /// （0=ホーム 1=探す 2=ライブラリ、nilは自由航行）
+    /// 惑星に追従中の星系（0=ホーム 1=探す
+    /// 2=ライブラリ、nilは自由航行）。取得トリガー用の
+    /// musicNav.tab同期にだけ使う
     @State private var focusedSystem: Int?
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -301,83 +302,25 @@ struct RootView: View {
 
     // MARK: - 太陽系シミュレーション（スペースモード）
 
-    /// 自由航行中かを共有状態へ反映する
-    /// （背景描画の可否と浮遊ミニ惑星の出し分け用。
-    /// パネル表示中はパネル側の背景だけが描く）
+    /// 宇宙空間が表示中かを共有状態へ反映する
+    /// （背景描画の可否判定用。近接表示も同じ空間の
+    /// 続きなので、スペースモード中は常時表示中）
     private func syncGalaxyMapVisible() {
-        musicNav.galaxyMapVisible =
-            spaceMode && focusedSystem == nil
+        musicNav.galaxyMapVisible = spaceMode
     }
 
-    /// タブの代わり。太陽系シミュレーションの上に、
-    /// 星系（旧タブ中身3つ）を浮遊パネルとして重ねる。
-    /// 中身は全て階層に残し表示だけ切り替えることで
-    /// スクロール位置・検索状態・詳細表示を保つ。
-    /// 惑星への飛行・追従・離脱はSolarSystemViewが担い、
-    /// 到着でfocusedSystemが入りパネルが現れる
+    /// タブの代わり。実物比の太陽系シミュレーション
+    /// そのものが画面で、惑星に近づくと衛星や曲の星が
+    /// 同じ空間に現れる（パネルやシートは重ねない）。
+    /// 到着した星系はfocusedSystemで受け、取得トリガー
+    /// 用にmusicNav.tabへ同期するだけに使う
     private var solarContainer: some View {
-        GeometryReader { geo in
-            ZStack {
-                SolarSystemView(
-                    session: session, state: musicState,
-                    focusedSystem: $focusedSystem,
-                    onOpenSettings: { openSettings() },
-                    onOpenNowPlaying: {
-                        session.requestMusicNowPlaying()
-                    })
-                ForEach(0..<3, id: \.self) { index in
-                    systemPanel(index, size: geo.size)
-                        .opacity(focusedSystem == index
-                                 ? 1 : 0)
-                        .offset(y: focusedSystem == index
-                                ? 0 : 36)
-                        .scaleEffect(focusedSystem == index
-                                     ? 1 : 0.97)
-                        .allowsHitTesting(
-                            focusedSystem == index)
-                        .accessibilityHidden(
-                            focusedSystem != index)
-                        .animation(
-                            .spring(response: 0.55,
-                                    dampingFraction: 0.88),
-                            value: focusedSystem)
-                }
-            }
-        }
-    }
-
-    /// 星系中身の浮遊パネル。惑星が画面上部に見える
-    /// よう上を空け、ガラスの縁で空間に浮かせる。
-    /// 中身のスクロール等の既存操作はそのまま使える
-    private func systemPanel(_ index: Int,
-                             size: CGSize) -> some View {
-        VStack(spacing: 0) {
-            Spacer()
-                .frame(height: size.height * 0.17)
-            musicTabContent(index)
-                .clipShape(RoundedRectangle(cornerRadius: 28))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 28)
-                        .stroke(Color(red: 0.63, green: 0.73,
-                                      blue: 1.0)
-                            .opacity(0.38), lineWidth: 1)
-                }
-                .shadow(color: .black.opacity(0.55),
-                        radius: 24, y: 10)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
-        }
-        // 再生画面の展開中はパネルも消す
-        .modifier(MusicPlayerExpansionFadeModifier(
-            nowPlaying: musicState.nowPlaying,
-            enabled: true))
-    }
-
-    /// 設定惑星（土星）から既存の設定シートを開く
-    private func openSettings() {
-        musicState.chrome.settingsLoginScope =
-            Auth.loginScope
-        musicState.chrome.showSettings = true
+        SolarSystemView(
+            session: session, state: musicState,
+            focusedSystem: $focusedSystem,
+            onRequestSpaceModeOff: {
+                SpaceModeSwitchCenter.shared.request(false)
+            })
     }
 
     /// スペースモード切替演出を再生する。実切替

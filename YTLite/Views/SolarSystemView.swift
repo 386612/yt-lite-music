@@ -16,31 +16,38 @@ import UIKit
 ///   （比は実物通り。時間だけ地球1年=12秒に圧縮）
 /// 中心は再生中アートワーク（太陽の位置。実物の
 /// 太陽径だと内側の惑星を飲み込むため調整済み）。
-/// 惑星に近づくとその星系の中身が浮遊パネルとして
-/// 現れる（パネル自体はRootView側が重ねる）
+/// 惑星に近づいてもパネルやシートは出ず、プレイリストは
+/// 衛星、曲は星として同じ空間に現れる。操作は天体と
+/// 天文図のようなラベル＋リーダー線だけで構成する
 struct SolarSystemView: View {
     @ObservedObject var session: PlaybackSession
     @ObservedObject private var player: PlayerController
     @ObservedObject private var chrome: MusicChromeState
     @ObservedObject private var waveform: MusicWaveformState
     @ObservedObject private var home: MusicHomeState
+    @ObservedObject private var library: MusicLibraryState
+    @ObservedObject private var search: MusicSearchState
+    @ObservedObject private var lyricsState: MusicLyricsState
+    @ObservedObject private var nav: MusicNavigationState
     @ObservedObject private var queueState: MusicQueueState
     @ObservedObject private var nowPlaying: MusicNowPlayingState
+    @ObservedObject private var musicCache =
+        MusicCacheStore.shared
     let state: MusicState
-    /// 星系パネル表示中の星系（0=ホーム 1=探す
-    /// 2=ライブラリ）。到着で入り、離脱でnilに戻る。
-    /// Root側の「宇宙へ戻る」でもnilにできる
+    /// 追従中の星系（0=ホーム 1=探す 2=ライブラリ）。
+    /// 到着で入り、離脱でnilに戻る。取得トリガー用の
+    /// musicNav.tab同期にだけ使う
     @Binding var focusedSystem: Int?
-    let onOpenSettings: () -> Void
-    let onOpenNowPlaying: () -> Void
+    /// 土星の衛星からスペースモードを終了する要求
+    /// （切替演出はRootViewが担う）
+    let onRequestSpaceModeOff: () -> Void
 
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
 
     init(session: PlaybackSession, state: MusicState,
          focusedSystem: Binding<Int?>,
-         onOpenSettings: @escaping () -> Void,
-         onOpenNowPlaying: @escaping () -> Void) {
+         onRequestSpaceModeOff: @escaping () -> Void) {
         self.session = session
         _player = ObservedObject(
             wrappedValue: session.player)
@@ -48,14 +55,19 @@ struct SolarSystemView: View {
         _waveform = ObservedObject(
             wrappedValue: state.waveform)
         _home = ObservedObject(wrappedValue: state.home)
+        _library = ObservedObject(
+            wrappedValue: state.library)
+        _search = ObservedObject(wrappedValue: state.search)
+        _lyricsState = ObservedObject(
+            wrappedValue: state.lyricsState)
+        _nav = ObservedObject(wrappedValue: state.nav)
         _queueState = ObservedObject(
             wrappedValue: state.queueState)
         _nowPlaying = ObservedObject(
             wrappedValue: state.nowPlaying)
         self.state = state
         _focusedSystem = focusedSystem
-        self.onOpenSettings = onOpenSettings
-        self.onOpenNowPlaying = onOpenNowPlaying
+        self.onRequestSpaceModeOff = onRequestSpaceModeOff
     }
 
     // MARK: - 惑星の定義（実物比）
@@ -173,6 +185,34 @@ struct SolarSystemView: View {
     @State private var nextCometAt =
         Date().addingTimeInterval(6)
 
+    // 近接表示（衛星・曲の星）
+    /// 展開中の衛星／一覧。itemsがnilの間は
+    /// nav.openedTracks（取得結果）を星として出す
+    private struct ExpandedList {
+        var title: String
+        var items: [MusicItem]?
+        var sourceBrowseID: String?
+    }
+    @State private var expanded: ExpandedList?
+    /// 曲の星の層（1層24曲。層をめくって辿る）
+    @State private var trackLayer = 0
+    /// 衛星の層（1層8衛星）
+    @State private var moonLayer = 0
+    @FocusState private var searchFieldFocused: Bool
+    @State private var searchText = ""
+
+    // 土星の衛星に割り当てる主要設定
+    @AppStorage(Settings.offlineModeKey)
+    private var offlineModeSetting = false
+    @AppStorage(Settings.musicCrossfadeKey)
+    private var crossfadeSetting = false
+    @AppStorage(Settings.musicGaplessKey)
+    private var gaplessSetting = false
+    @AppStorage(Settings.musicArtworkQualityKey)
+    private var artworkQualitySetting = 720
+    @State private var audioQualitySetting =
+        Settings.musicAudioQualityKbps
+
     private var track: VideoItem? {
         session.isMusicTrack ? session.currentVideo : nil
     }
@@ -231,8 +271,8 @@ struct SolarSystemView: View {
 
     /// その時刻の実効カメラ。飛行中は開始点から
     /// 移動し続ける行き先へ補間し、追従中は惑星に
-    /// 張り付く（パネル表示中は惑星が画面上部に
-    /// 来るよう中心をずらす）
+    /// 張り付く（衛星や曲の星が周りに広がるよう、
+    /// 惑星は画面のやや上寄りに置く）
     private func camera(at date: Date, size: CGSize)
         -> Camera {
         let days = simDays(at: date)
@@ -277,21 +317,19 @@ struct SolarSystemView: View {
     private func focusCamera(id: String, days: Double,
                              size: CGSize) -> Camera {
         if id == "sun" {
-            return Camera(center: CGPoint(x: 0, y: 0.35),
+            return Camera(center: CGPoint(x: 0, y: 0.55),
                           zoom: 2.2)
         }
         guard let spec = spec(for: id) else {
             return Camera(center: .zero, zoom: 1)
         }
         var center = planetPosition(spec, days: days)
-        if spec.systemIndex != nil {
-            // パネルが下を占めるため、惑星を画面の
-            // 上寄り（高さの26%）に置く
-            let scale = scalePoints(zoom: spec.focusZoom,
-                                    size: size)
-            center.y += (0.50 - 0.26) * size.height
-                / (scale * Self.tilt)
-        }
+        // 惑星を画面の高さ38%の位置に置き、周りに
+        // 衛星と曲の星が広がる余地を残す
+        let scale = scalePoints(zoom: spec.focusZoom,
+                                size: size)
+        center.y += (0.50 - 0.38) * size.height
+            / (scale * Self.tilt)
         return Camera(center: center, zoom: spec.focusZoom)
     }
 
@@ -337,6 +375,8 @@ struct SolarSystemView: View {
                     asteroidTapTargets(date: date,
                                        camera: cam,
                                        size: geo.size)
+                    focusLayer(date: date, camera: cam,
+                               size: geo.size)
                     cometView(date: date, size: geo.size)
                     hud(date: date, camera: cam)
                 }
@@ -367,10 +407,24 @@ struct SolarSystemView: View {
                 simPausedAt = nil
             }
         }
+        .onChange(of: state.nav.spaceSunFocusCounter) {
+            _, _ in
+            // ウィジェットタップ等の再生画面入口は
+            // 太陽への飛行に読み替える
+            if track != nil, focusedID != "sun" {
+                fly(to: "sun")
+            }
+        }
+        .onChange(of: track?.id) { _, newID in
+            if focusedID == "sun", let newID {
+                queueState.spaceLyricsRequest =
+                    SpaceLyricsRequest(trackID: newID)
+            }
+        }
         .onChange(of: focusedSystem) { _, newValue in
-            // Root側の「宇宙へ戻る」でパネルが閉じたら
-            // 全体表示へ飛んで帰る（自分で離脱した場合は
-            // focusedIDが既にnilなので何もしない）
+            // Root側で星系が閉じたら全体表示へ飛んで帰る
+            // （自分で離脱した場合はfocusedIDが既にnil
+            // なので何もしない）
             if newValue == nil, let focusedID,
                spec(for: focusedID)?.systemIndex != nil {
                 departHome()
@@ -379,8 +433,8 @@ struct SolarSystemView: View {
     }
 
     /// 星空背景。カメラ位置を渡して視差を付ける。
-    /// パネル表示中・シート表示中は描かない
-    /// （最後のフレームが残る）
+    /// 近接表示も同じ空間の続きなので描き続け、
+    /// シート等に覆われた時だけ止める
     private var spaceBackground: some View {
         let musicState = state
         let provider: () -> Bool = {
@@ -558,12 +612,13 @@ struct SolarSystemView: View {
     }
 
     /// 小惑星のタップ判定（見た目より広く取る）。
-    /// パネル表示中は出さない
+    /// 自由航行中と太陽近接時だけ出す
     @ViewBuilder
     private func asteroidTapTargets(date: Date,
                                     camera: Camera,
                                     size: CGSize) -> some View {
-        if focusedID == nil, flight == nil,
+        if focusedID == nil || focusedID == "sun",
+           flight == nil,
            !queueState.queue.isEmpty {
             let days = simDays(at: date)
             ForEach(Array(queueState.queue.prefix(28)
@@ -624,7 +679,7 @@ struct SolarSystemView: View {
             guard !dragSuppressed() else { return }
             if focusedID == "sun" {
                 if track != nil {
-                    onOpenNowPlaying()
+                    player.togglePlayPause()
                 } else {
                     fly(to: "earth")
                 }
@@ -684,8 +739,10 @@ struct SolarSystemView: View {
         .position(pos)
         .zIndex(2)
         .accessibilityLabel(
-            track.map { "\($0.title)、\(L("再生画面を開く"))" }
-                ?? L("再生中の曲がありません"))
+            track.map {
+                "\($0.title)、\(L(player.isPlaybackActive
+                    ? "一時停止" : "再生"))"
+            } ?? L("再生中の曲がありません"))
     }
 
     // MARK: - 惑星
@@ -733,11 +790,7 @@ struct SolarSystemView: View {
         return ZStack {
             Button {
                 guard !dragSuppressed() else { return }
-                if isFocused {
-                    if spec.systemIndex == nil {
-                        onOpenSettings()
-                    }
-                } else {
+                if !isFocused {
                     fly(to: spec.id)
                 }
             } label: {
@@ -784,31 +837,35 @@ struct SolarSystemView: View {
                     guard !dragSuppressed() else { return }
                     fly(to: spec.id)
                 } label: {
-                    VStack(spacing: 0) {
-                        Text(verbatim: L(spec.labelKey))
-                            .font(.system(size: 11.5,
-                                          weight: .bold))
-                        Text(verbatim:
-                            "\(L(spec.nameKey)) · "
-                            + String(format: "%.2f AU",
-                                     spec.au))
-                            .font(.system(size: 9.5))
-                            .foregroundColor(
-                                .white.opacity(0.62))
+                    HStack(spacing: 7) {
+                        Rectangle()
+                            .fill(Color(red: 0.75, green: 0.82,
+                                        blue: 1.0)
+                                .opacity(0.55))
+                            .frame(width: 20, height: 1)
+                        VStack(alignment: .leading,
+                               spacing: 0) {
+                            Text(verbatim: L(spec.labelKey))
+                                .font(.system(size: 12,
+                                              weight: .bold))
+                                .shadow(color: .black
+                                    .opacity(0.85),
+                                        radius: 5)
+                            Text(verbatim:
+                                "\(L(spec.nameKey)) · "
+                                + String(format: "%.2f AU",
+                                         spec.au))
+                                .font(.system(size: 9.5))
+                                .foregroundColor(
+                                    .white.opacity(0.62))
+                                .shadow(color: .black
+                                    .opacity(0.85),
+                                        radius: 5)
+                        }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color(
-                        red: 0.05, green: 0.06, blue: 0.16)
-                        .opacity(0.55))
-                    .clipShape(Capsule())
-                    .overlay {
-                        Capsule().stroke(
-                            Color(red: 0.65, green: 0.75,
-                                  blue: 1.0).opacity(0.55),
-                            lineWidth: 0.8)
-                    }
-                    .contentShape(Capsule())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .position(markerPos)
@@ -929,15 +986,10 @@ struct SolarSystemView: View {
                             }
                         }
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.45))
-                        .clipShape(Capsule())
-                        .overlay {
-                            Capsule().stroke(
-                                glowColor.opacity(0.55),
-                                lineWidth: 0.9)
-                        }
-                        .contentShape(Capsule())
+                        .padding(.vertical, 8)
+                        .shadow(color: .black.opacity(0.85),
+                                radius: 6)
+                        .contentShape(Rectangle())
                         .frame(maxWidth: size.width * 0.72)
                     }
                     .buttonStyle(.plain)
@@ -951,7 +1003,19 @@ struct SolarSystemView: View {
         }
     }
 
-    // MARK: - HUD
+    // MARK: - HUD（ラベル文字だけ）
+
+    /// 天文図の注記のような文字ラベル。枠も背景も付けず、
+    /// 影だけで星空から浮かせる
+    private func spaceLabel(_ text: String,
+                            size: CGFloat = 12.5,
+                            weight: Font.Weight = .semibold,
+                            opacity: Double = 0.92) -> some View {
+        Text(verbatim: text)
+            .font(.system(size: size, weight: weight))
+            .foregroundColor(.white.opacity(opacity))
+            .shadow(color: .black.opacity(0.85), radius: 5)
+    }
 
     private func hud(date: Date, camera: Camera) -> some View {
         let years = simDays(at: date) / 365.25
@@ -973,28 +1037,15 @@ struct SolarSystemView: View {
                             .opacity(0.35), radius: 10)
                 }
                 .opacity(focusedID == nil ? 1 : 0)
-                HStack {
+                HStack(alignment: .top) {
                     if focusedID != nil || flight != nil {
                         Button {
                             departHome()
                         } label: {
-                            Text(verbatim:
-                                "← \(L("宇宙へ戻る"))")
-                                .font(.system(
-                                    size: 12.5,
-                                    weight: .semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color.black
-                                    .opacity(0.38))
-                                .clipShape(Capsule())
-                                .overlay {
-                                    Capsule().stroke(
-                                        Color.white
-                                            .opacity(0.35),
-                                        lineWidth: 1)
-                                }
-                                .contentShape(Capsule())
+                            spaceLabel("← \(L("宇宙へ戻る"))")
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(L("宇宙へ戻る"))
@@ -1007,22 +1058,10 @@ struct SolarSystemView: View {
                         Button {
                             departHome()
                         } label: {
-                            Text(verbatim: L("全体表示"))
-                                .font(.system(
-                                    size: 12.5,
-                                    weight: .semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color.black
-                                    .opacity(0.38))
-                                .clipShape(Capsule())
-                                .overlay {
-                                    Capsule().stroke(
-                                        Color.white
-                                            .opacity(0.35),
-                                        lineWidth: 1)
-                                }
-                                .contentShape(Capsule())
+                            spaceLabel(L("全体表示"))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -1032,19 +1071,20 @@ struct SolarSystemView: View {
             .padding(.top, 8)
             Spacer()
             if focusedID == "sun" {
-                sunInfoCard
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 34)
+                sunLabels
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 40)
             } else if focusedID == nil {
                 VStack(spacing: 3) {
-                    Text(verbatim: L(
-                        "ピンチで航行 · 惑星タップで飛行"))
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.white.opacity(0.72))
-                    Text(verbatim: hudSubline(years: years,
-                                               camera: camera))
-                        .font(.system(size: 10.5))
-                        .foregroundColor(.white.opacity(0.48))
+                    spaceLabel(
+                        L("ピンチで航行 · 惑星タップで飛行"),
+                        size: 11.5, weight: .regular,
+                        opacity: 0.72)
+                    spaceLabel(
+                        hudSubline(years: years,
+                                   camera: camera),
+                        size: 10.5, weight: .regular,
+                        opacity: 0.48)
                 }
                 .padding(.bottom, 22)
                 .allowsHitTesting(false)
@@ -1071,65 +1111,900 @@ struct SolarSystemView: View {
         return parts.joined(separator: " · ")
     }
 
-    /// 太陽に追従中の曲情報カード
-    private var sunInfoCard: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: track?.title
-                     ?? L("再生中の曲がありません"))
-                    .font(.system(size: 16, weight: .bold))
+    /// 太陽に近づいた時の曲情報と操作。カードは出さず、
+    /// 曲名・歌詞1行・操作ラベルが空間に浮かぶだけ
+    private var sunLabels: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 5) {
+                spaceLabel(track?.title
+                           ?? L("再生中の曲がありません"),
+                           size: 17, weight: .bold)
                     .lineLimit(1)
-                Text(verbatim: track?.channelTitle
-                     ?? L("惑星をタップして曲を探す"))
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.white.opacity(0.62))
+                spaceLabel(track?.channelTitle
+                           ?? L("惑星をタップして曲を探す"),
+                           size: 12.5, weight: .regular,
+                           opacity: 0.62)
                     .lineLimit(1)
+                if let line = currentLyricLine {
+                    spaceLabel(line, size: 13,
+                               weight: .regular,
+                               opacity: 0.85)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, 4)
+                }
+            }
+            if track != nil {
+                // 進行は細い線。タップ／ドラッグでシーク
+                GeometryReader { geo in
+                    let fraction = player.duration > 0
+                        ? min(max(player.currentTime
+                                  / player.duration, 0), 1)
+                        : 0
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.22))
+                            .frame(height: 1)
+                        Rectangle()
+                            .fill(glowColor.opacity(0.95))
+                            .frame(width: geo.size.width
+                                   * CGFloat(fraction),
+                                   height: 1.6)
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 5, height: 5)
+                            .shadow(color: glowColor,
+                                    radius: 5)
+                            .offset(x: geo.size.width
+                                    * CGFloat(fraction) - 2.5)
+                    }
+                    .frame(height: 28)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onEnded { value in
+                                guard player.duration > 0
+                                else { return }
+                                let ratio = min(max(
+                                    value.location.x
+                                        / geo.size.width,
+                                    0), 1)
+                                player.seek(
+                                    to: player.duration
+                                        * Double(ratio))
+                            })
+                }
+                .frame(height: 28)
+                HStack(spacing: 26) {
+                    sunControlLabel(
+                        L("前の曲"), active: true) {
+                        session.musicPreviousHandler?()
+                    }
+                    sunControlLabel(
+                        L(player.isPlaybackActive
+                          ? "一時停止" : "再生"),
+                        active: true, size: 15) {
+                        player.togglePlayPause()
+                    }
+                    sunControlLabel(
+                        L("次の曲"), active: true) {
+                        session.musicNextHandler?()
+                    }
+                }
+                HStack(spacing: 26) {
+                    sunControlLabel(
+                        L("シャッフル"),
+                        active: queueState.shuffleOn) {
+                        queueState.spaceControlRequest =
+                            SpaceControlRequest(kind: .shuffle)
+                    }
+                    sunControlLabel(
+                        "\(L("リピート"))"
+                        + (queueState.repeatMode == 2
+                           ? " 1"
+                           : queueState.repeatMode == 1
+                               ? " ✓" : ""),
+                        active: queueState.repeatMode != 0) {
+                        queueState.repeatMode =
+                            (queueState.repeatMode + 1) % 3
+                    }
+                    sunControlLabel(
+                        L("いいね"),
+                        active: track.map {
+                            queueState.likedIDs.contains($0.id)
+                        } ?? false) {
+                        queueState.spaceControlRequest =
+                            SpaceControlRequest(kind: .like)
+                    }
+                }
+            }
+        }
+    }
+
+    private func sunControlLabel(
+        _ text: String, active: Bool,
+        size: CGFloat = 12.5,
+        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            spaceLabel(text, size: size,
+                       opacity: active ? 0.95 : 0.45)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(text)
+    }
+
+    /// 現在の歌詞行（同期歌詞は時刻で、プレーンは
+    /// 先頭行だけを注記として出す）
+    private var currentLyricLine: String? {
+        guard let track,
+              let lyrics = lyricsState.lyricsCache[track.id]
+        else { return nil }
+        if !lyrics.lines.isEmpty {
+            let offset =
+                lyricsState.lyricsOffsets[track.id] ?? 0
+            let time = player.currentTime + offset
+            return lyrics.lines.last { $0.time <= time }?.text
+        }
+        return lyrics.text
+            .split(separator: "\n")
+            .first { !$0.trimmingCharacters(
+                in: .whitespaces).isEmpty }
+            .map(String.init)
+    }
+
+    // MARK: - 近接表示（衛星・曲の星・ラベル）
+
+    /// 衛星1つ分。プレイリスト／棚／設定を天体として
+    /// 惑星の周りを周回させる
+    private struct SpaceMoon: Identifiable {
+        var id: String
+        var title: String
+        var subtitle: String
+        /// 直接持っている曲（棚・オフライン等）。
+        /// nilならbrowseItemを開いて取得する
+        var tracks: [MusicItem]?
+        var browseItem: MusicItem?
+        var sourceBrowseID: String?
+        /// 設定衛星のID（土星のみ）
+        var settingID: String?
+    }
+
+    private static let jupiterMoonNames = [
+        "イオ", "エウロパ", "ガニメデ", "カリスト",
+        "アマルテア", "ヒマリア", "エララ", "パシファエ",
+        "シノペ", "リシテア", "カルメ", "アナンケ",
+    ]
+    private static let saturnMoonNames = [
+        "タイタン", "レア", "イアペトゥス", "ディオネ",
+        "テティス", "エンケラドゥス", "ミマス",
+        "ヒュペリオン",
+    ]
+    private static let moonPalette: [(Color, Color)] = [
+        (Color(red: 0.90, green: 0.92, blue: 0.95),
+         Color(red: 0.35, green: 0.39, blue: 0.45)),
+        (Color(red: 0.88, green: 0.80, blue: 0.68),
+         Color(red: 0.43, green: 0.35, blue: 0.26)),
+        (Color(red: 0.78, green: 0.84, blue: 0.92),
+         Color(red: 0.29, green: 0.35, blue: 0.45)),
+        (Color(red: 0.94, green: 0.88, blue: 0.76),
+         Color(red: 0.48, green: 0.41, blue: 0.29)),
+    ]
+
+    /// 地球の衛星＝ホーム棚。棚の中身がそのまま曲の星になる
+    private var earthMoons: [SpaceMoon] {
+        var seen = Set<String>()
+        var moons: [SpaceMoon] = []
+        for shelf in home.shelves + home.extraShelves {
+            guard seen.insert(shelf.title).inserted,
+                  !shelf.items.isEmpty else { continue }
+            moons.append(SpaceMoon(
+                id: "shelf-\(shelf.title)",
+                title: shelf.title,
+                subtitle: Lf("%@曲", "\(shelf.items.count)"),
+                tracks: shelf.items,
+                browseItem: nil, sourceBrowseID: nil,
+                settingID: nil))
+        }
+        return moons
+    }
+
+    /// 木星の衛星＝いいね・オフライン・自分の
+    /// プレイリスト・ライブラリ棚。実在の衛星名を添える
+    private var jupiterMoons: [SpaceMoon] {
+        var moons: [SpaceMoon] = []
+        moons.append(SpaceMoon(
+            id: "liked", title: L("いいねした曲"),
+            subtitle: "", tracks: nil,
+            browseItem: MusicItem(
+                id: MusicCacheStore.likedBrowseID,
+                title: L("いいねした曲"), subtitle: "",
+                thumbnailURL: nil, videoID: nil,
+                browseID: MusicCacheStore.likedBrowseID),
+            sourceBrowseID: MusicCacheStore.likedBrowseID,
+            settingID: nil))
+        if !musicCache.items.isEmpty {
+            // 曲一覧の変換は開いた時だけ行う
+            // （毎フレーム全件変換しない）
+            moons.append(SpaceMoon(
+                id: "offline", title: L("オフライン"),
+                subtitle: Lf("%@曲",
+                             "\(musicCache.items.count)"),
+                tracks: nil, browseItem: nil,
+                sourceBrowseID: nil, settingID: nil))
+        }
+        for playlist in library.myPlaylists {
+            moons.append(SpaceMoon(
+                id: "playlist-\(playlist.id)",
+                title: playlist.title,
+                subtitle: playlist.videoCountText ?? "",
+                tracks: nil,
+                browseItem: MusicItem(
+                    id: "VL\(playlist.id)",
+                    title: playlist.title,
+                    subtitle: playlist.videoCountText ?? "",
+                    thumbnailURL: playlist.thumbnailURL,
+                    videoID: nil,
+                    browseID: "VL\(playlist.id)"),
+                sourceBrowseID: "VL\(playlist.id)",
+                settingID: nil))
+        }
+        for shelf in library.libraryShelves
+        where !shelf.items.isEmpty {
+            moons.append(SpaceMoon(
+                id: "library-shelf-\(shelf.title)",
+                title: shelf.title,
+                subtitle: Lf("%@曲", "\(shelf.items.count)"),
+                tracks: shelf.items, browseItem: nil,
+                sourceBrowseID: nil, settingID: nil))
+        }
+        return moons.enumerated().map { index, moon in
+            var moon = moon
+            let name = Self.jupiterMoonNames[
+                index % Self.jupiterMoonNames.count]
+            moon.subtitle = moon.subtitle.isEmpty
+                ? L(name) : "\(L(name)) · \(moon.subtitle)"
+            return moon
+        }
+    }
+
+    /// 土星の衛星＝主要設定だけ。細かい設定は通常モードで
+    private var saturnMoons: [SpaceMoon] {
+        let audioValue = audioQualitySetting == 0
+            ? L("最高") : "\(audioQualitySetting)kbps"
+        let rows: [(String, String, String)] = [
+            ("exit", L("スペースモードを終了"), ""),
+            ("audio", L("Music音質"), audioValue),
+            ("offline", L("オフラインモード"),
+             offlineModeSetting ? "ON" : "OFF"),
+            ("crossfade", L("クロスフェード"),
+             crossfadeSetting ? "ON" : "OFF"),
+            ("gapless", L("ギャップレス再生"),
+             gaplessSetting ? "ON" : "OFF"),
+            ("artwork", L("アートワーク画質"),
+             "\(artworkQualitySetting)px"),
+        ]
+        return rows.enumerated().map { index, row in
+            let name = Self.saturnMoonNames[
+                index % Self.saturnMoonNames.count]
+            return SpaceMoon(
+                id: "setting-\(row.0)", title: row.1,
+                subtitle: row.2.isEmpty
+                    ? L(name) : "\(L(name)) · \(row.2)",
+                tracks: nil, browseItem: nil,
+                sourceBrowseID: nil, settingID: row.0)
+        }
+    }
+
+    private func moons(for planetID: String) -> [SpaceMoon] {
+        switch planetID {
+        case "earth": return earthMoons
+        case "jupiter": return jupiterMoons
+        case "saturn": return saturnMoons
+        default: return []
+        }
+    }
+
+    /// 惑星近接時の層。衛星／曲の星／検索を同じ空間に置く
+    @ViewBuilder
+    private func focusLayer(date: Date, camera: Camera,
+                            size: CGSize) -> some View {
+        if let focusedID, let spec = spec(for: focusedID),
+           flight == nil {
+            let center = screenPosition(
+                world: planetPosition(
+                    spec, days: simDays(at: date)),
+                camera: camera, size: size)
+            ZStack {
+                if focusedID == "mars" {
+                    searchLayer(center: center, size: size,
+                                date: date)
+                } else if let expanded {
+                    trackStars(
+                        items: expanded.items
+                            ?? nav.openedTracks,
+                        sourceBrowseID:
+                            expanded.sourceBrowseID,
+                        center: center, size: size,
+                        loading: expanded.items == nil
+                            && nav.isLoadingList)
+                    expandedHeader(expanded.title)
+                } else {
+                    moonLayer(planetID: focusedID,
+                              center: center, size: size,
+                              date: date)
+                }
+            }
+            .zIndex(5)
+            .transition(.opacity)
+        }
+    }
+
+    /// 展開中の見出しと衛星へ戻るラベル
+    private func expandedHeader(_ title: String) -> some View {
+        VStack {
+            HStack(alignment: .top) {
+                Spacer()
+                VStack(alignment: .trailing, spacing: 6) {
+                    spaceLabel(title, size: 14, weight: .bold)
+                        .lineLimit(1)
+                    Button {
+                        expanded = nil
+                        trackLayer = 0
+                    } label: {
+                        spaceLabel("← \(L("衛星へ戻る"))",
+                                   size: 12)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("衛星へ戻る"))
+                }
             }
             Spacer()
-            if track != nil {
-                Button {
-                    player.togglePlayPause()
-                } label: {
-                    Image(systemName: player.isPlaybackActive
-                          ? "pause.fill" : "play.fill")
-                        .font(.system(size: 19))
-                        .frame(width: 52, height: 52)
-                        .background(Color.white.opacity(0.13))
-                        .clipShape(Circle())
-                        .overlay {
-                            Circle().stroke(
-                                Color.white.opacity(0.38),
-                                lineWidth: 1)
-                        }
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(
-                    L(player.isPlaybackActive
-                      ? "一時停止" : "再生"))
-                Button {
-                    onOpenNowPlaying()
-                } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 16,
-                                      weight: .semibold))
-                        .frame(width: 44, height: 52)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L("再生画面を開く"))
-            }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .background(Color(red: 0.05, green: 0.06,
-                          blue: 0.15).opacity(0.62))
-        .clipShape(RoundedRectangle(cornerRadius: 24))
-        .overlay {
-            RoundedRectangle(cornerRadius: 24).stroke(
-                Color(red: 0.63, green: 0.73, blue: 1.0)
-                    .opacity(0.35), lineWidth: 1)
+        .padding(.top, 54)
+    }
+
+    /// 衛星の周回表示。1層8衛星、多い分は層をめくる
+    @ViewBuilder
+    private func moonLayer(planetID: String,
+                           center: CGPoint, size: CGSize,
+                           date: Date) -> some View {
+        let all = moons(for: planetID)
+        let layerCount = max((all.count + 7) / 8, 1)
+        let layer = min(moonLayer, layerCount - 1)
+        let slice = Array(all.dropFirst(layer * 8).prefix(8))
+        ZStack {
+            // 衛星軌道の細い楕円
+            Canvas { context, _ in
+                for index in slice.indices {
+                    let radius = moonRadius(index: index,
+                                            size: size)
+                    let rect = CGRect(
+                        x: center.x - radius,
+                        y: center.y - radius * 0.62,
+                        width: radius * 2,
+                        height: radius * 0.62 * 2)
+                    context.stroke(
+                        Path(ellipseIn: rect),
+                        with: .color(Color.white
+                            .opacity(0.07)),
+                        lineWidth: 0.7)
+                }
+            }
+            .allowsHitTesting(false)
+            ForEach(Array(slice.enumerated()),
+                    id: \.element.id) { index, moon in
+                moonView(moon, index: index + layer * 8,
+                         center: center, size: size,
+                         date: date)
+            }
+            if all.isEmpty {
+                spaceLabel(
+                    planetID == "earth"
+                        ? (home.isLoadingHome
+                           ? L("取得中")
+                           : home.homeError
+                               ?? L("見つかりませんでした"))
+                        : L("見つかりませんでした"),
+                    size: 12.5, weight: .regular,
+                    opacity: 0.65)
+                    .position(x: size.width / 2,
+                              y: size.height * 0.72)
+            }
+            if layerCount > 1 {
+                layerPager(current: layer,
+                           count: layerCount,
+                           size: size) { moonLayer = $0 }
+            }
         }
+    }
+
+    private func moonRadius(index: Int,
+                            size: CGSize) -> CGFloat {
+        let base = min(size.width * 0.30, 128)
+        return base + CGFloat(index % 3) * 34
+    }
+
+    private func moonView(_ moon: SpaceMoon, index: Int,
+                          center: CGPoint, size: CGSize,
+                          date: Date) -> some View {
+        let radius = moonRadius(index: index % 8, size: size)
+        // 外側ほど遅い周回（ケプラーの法則の雰囲気）
+        let speed = reduceMotion
+            ? 0 : 0.55 / Double(radius / 90)
+        let angle = Double(index) * 2.39996
+            + date.timeIntervalSinceReferenceDate * speed
+                * 0.12
+        let pos = CGPoint(
+            x: center.x + cos(angle) * radius,
+            y: center.y + sin(angle) * radius * 0.62)
+        let depth = 0.78 + 0.22 * sin(angle)
+        let diameter = CGFloat(21 * depth)
+        let palette = Self.moonPalette[
+            index % Self.moonPalette.count]
+        let labelOnRight = pos.x < size.width * 0.52
+        return Button {
+            guard !dragSuppressed() else { return }
+            openMoon(moon)
+        } label: {
+            HStack(spacing: 7) {
+                if !labelOnRight {
+                    moonLabel(moon, alignment: .trailing)
+                    leaderLine()
+                }
+                ZStack {
+                    Circle()
+                        .fill(RadialGradient(
+                            colors: [palette.0, palette.1],
+                            center: UnitPoint(x: 0.34,
+                                              y: 0.30),
+                            startRadius: 1,
+                            endRadius: diameter * 0.72))
+                    SpacePlanetShade(glowColor: palette.0)
+                }
+                .frame(width: diameter, height: diameter)
+                .drawingGroup()
+                if labelOnRight {
+                    leaderLine()
+                    moonLabel(moon, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .position(pos)
+        .opacity(0.55 + 0.45 * depth)
+        .zIndex(sin(angle) > 0 ? 3 : 1)
+        .accessibilityLabel(
+            "\(moon.title)、\(moon.subtitle)")
+    }
+
+    private func moonLabel(_ moon: SpaceMoon,
+                           alignment: HorizontalAlignment)
+        -> some View {
+        VStack(alignment: alignment, spacing: 0) {
+            spaceLabel(moon.title, size: 12.5,
+                       weight: .semibold)
+                .lineLimit(1)
+            if !moon.subtitle.isEmpty {
+                spaceLabel(moon.subtitle, size: 10,
+                           weight: .regular, opacity: 0.58)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: 132,
+               alignment: alignment == .leading
+                   ? .leading : .trailing)
+    }
+
+    private func leaderLine() -> some View {
+        Rectangle()
+            .fill(Color(red: 0.75, green: 0.82, blue: 1.0)
+                .opacity(0.5))
+            .frame(width: 18, height: 1)
+    }
+
+    private func openMoon(_ moon: SpaceMoon) {
+        if let settingID = moon.settingID {
+            applySetting(settingID)
+            return
+        }
+        trackLayer = 0
+        if moon.id == "offline" {
+            let tracks = musicCache.items.map { item in
+                MusicItem(
+                    id: item.id, title: item.title,
+                    subtitle: item.artist,
+                    thumbnailURL: item.thumbnailURL,
+                    videoID: item.id, browseID: nil,
+                    durationText: item.durationSeconds.map {
+                        "\($0 / 60):"
+                        + String(format: "%02d", $0 % 60)
+                    })
+            }
+            expanded = ExpandedList(
+                title: moon.title, items: tracks,
+                sourceBrowseID: nil)
+        } else if let tracks = moon.tracks {
+            expanded = ExpandedList(
+                title: moon.title, items: tracks,
+                sourceBrowseID: moon.sourceBrowseID)
+        } else if let item = moon.browseItem {
+            expanded = ExpandedList(
+                title: moon.title, items: nil,
+                sourceBrowseID: moon.sourceBrowseID)
+            queueState.spaceOpenListRequest =
+                SpaceOpenListRequest(item: item)
+        }
+    }
+
+    private func applySetting(_ settingID: String) {
+        switch settingID {
+        case "exit":
+            onRequestSpaceModeOff()
+        case "audio":
+            let options = [0, 256, 128, 64]
+            let next = options[
+                ((options.firstIndex(
+                    of: audioQualitySetting) ?? 0) + 1)
+                    % options.count]
+            audioQualitySetting = next
+            Settings.musicAudioQualityKbps = next
+        case "offline":
+            offlineModeSetting.toggle()
+            Settings.offlineModeEnabled =
+                offlineModeSetting
+        case "crossfade":
+            crossfadeSetting.toggle()
+        case "gapless":
+            gaplessSetting.toggle()
+        case "artwork":
+            let options = [256, 544, 720, 1080]
+            artworkQualitySetting = options[
+                ((options.firstIndex(
+                    of: artworkQualitySetting) ?? 2) + 1)
+                    % options.count]
+        default:
+            break
+        }
+    }
+
+    /// 層めくりラベル（曲の星・衛星共通）
+    private func layerPager(current: Int, count: Int,
+                            size: CGSize,
+                            onChange: @escaping (Int) -> Void)
+        -> some View {
+        HStack(spacing: 30) {
+            Button {
+                onChange(max(current - 1, 0))
+            } label: {
+                spaceLabel("← \(L("前の層"))", size: 12,
+                           opacity: current > 0 ? 0.9 : 0.3)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(current == 0)
+            spaceLabel("\(current + 1) / \(count)",
+                       size: 11, weight: .regular,
+                       opacity: 0.55)
+            Button {
+                onChange(min(current + 1, count - 1))
+            } label: {
+                spaceLabel("\(L("次の層")) →", size: 12,
+                           opacity: current < count - 1
+                               ? 0.9 : 0.3)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(current >= count - 1)
+        }
+        .position(x: size.width / 2,
+                  y: size.height - 44)
+    }
+
+    /// 曲の星。1層24曲を惑星の周りに散らし、星の
+    /// 明るさで状態を表す（再生中=最輝＋回折、
+    /// キャッシュ済み=暖色、いいね=僅かに赤み）
+    @ViewBuilder
+    private func trackStars(items: [MusicItem],
+                            sourceBrowseID: String?,
+                            center: CGPoint, size: CGSize,
+                            loading: Bool) -> some View {
+        let layerCount = max((items.count + 23) / 24, 1)
+        let layer = min(trackLayer, layerCount - 1)
+        let slice = Array(items.dropFirst(layer * 24)
+            .prefix(24))
+        ZStack {
+            Canvas { context, _ in
+                for (index, item) in slice.enumerated() {
+                    let pos = starPosition(
+                        index: index, center: center,
+                        size: size)
+                    let isCurrent = item.videoID != nil
+                        && item.videoID == track?.id
+                    let cached = item.videoID.map {
+                        musicCache.isCached($0)
+                    } ?? false
+                    let liked = item.videoID.map {
+                        queueState.likedIDs.contains($0)
+                    } ?? false
+                    let color: Color = isCurrent
+                        ? .white
+                        : cached
+                            ? Color(red: 1.0, green: 0.85,
+                                    blue: 0.62)
+                            : liked
+                                ? Color(red: 1.0, green: 0.78,
+                                        blue: 0.80)
+                                : Color(red: 0.88, green: 0.92,
+                                        blue: 1.0)
+                    let radius: CGFloat = isCurrent
+                        ? 4.6 : item.videoID == nil ? 3.4 : 2.6
+                    let glow = CGRect(
+                        x: pos.x - radius * 3.2,
+                        y: pos.y - radius * 3.2,
+                        width: radius * 6.4,
+                        height: radius * 6.4)
+                    context.fill(
+                        Path(ellipseIn: glow),
+                        with: .color(color.opacity(
+                            isCurrent ? 0.34 : 0.16)))
+                    let rect = CGRect(
+                        x: pos.x - radius, y: pos.y - radius,
+                        width: radius * 2, height: radius * 2)
+                    context.fill(Path(ellipseIn: rect),
+                                 with: .color(color))
+                    if isCurrent {
+                        // 最輝星だけ回折スパイク
+                        for angle in [0.0, Double.pi / 2] {
+                            var ray = Path()
+                            ray.move(to: CGPoint(
+                                x: pos.x - cos(angle) * 17,
+                                y: pos.y - sin(angle) * 17))
+                            ray.addLine(to: CGPoint(
+                                x: pos.x + cos(angle) * 17,
+                                y: pos.y + sin(angle) * 17))
+                            context.stroke(
+                                ray,
+                                with: .color(Color.white
+                                    .opacity(0.55)),
+                                lineWidth: 1)
+                        }
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+            ForEach(Array(slice.enumerated()),
+                    id: \.offset) { index, item in
+                starLabel(item, index: index,
+                          items: items,
+                          sourceBrowseID: sourceBrowseID,
+                          center: center, size: size)
+            }
+            if items.isEmpty {
+                spaceLabel(
+                    loading ? L("取得中")
+                        : L("見つかりませんでした"),
+                    size: 12.5, weight: .regular,
+                    opacity: 0.65)
+                    .position(x: size.width / 2,
+                              y: size.height * 0.72)
+            }
+            if layerCount > 1 {
+                layerPager(current: layer,
+                           count: layerCount,
+                           size: size) { trackLayer = $0 }
+            }
+        }
+    }
+
+    private func starPosition(index: Int, center: CGPoint,
+                              size: CGSize) -> CGPoint {
+        let angle = Double(index) * 2.39996 + 0.6
+        let ring = Double(index % 3)
+        let radiusX = min(size.width * 0.30, 118)
+            + CGFloat(ring) * 36
+        return CGPoint(
+            x: center.x + cos(angle) * radiusX,
+            y: center.y + sin(angle) * radiusX * 1.28)
+    }
+
+    private func starLabel(_ item: MusicItem, index: Int,
+                           items: [MusicItem],
+                           sourceBrowseID: String?,
+                           center: CGPoint, size: CGSize)
+        -> some View {
+        let pos = starPosition(index: index, center: center,
+                               size: size)
+        let labelOnRight = pos.x < size.width * 0.52
+        let isCurrent = item.videoID != nil
+            && item.videoID == track?.id
+        return Button {
+            guard !dragSuppressed() else { return }
+            openStar(item, items: items,
+                     sourceBrowseID: sourceBrowseID)
+        } label: {
+            HStack(spacing: 6) {
+                if !labelOnRight {
+                    starText(item, isCurrent: isCurrent,
+                             alignment: .trailing)
+                    leaderLine()
+                }
+                Color.clear
+                    .frame(width: 12, height: 12)
+                if labelOnRight {
+                    leaderLine()
+                    starText(item, isCurrent: isCurrent,
+                             alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .position(pos)
+        .accessibilityLabel(
+            "\(item.title)、\(item.subtitle)")
+    }
+
+    private func starText(_ item: MusicItem,
+                          isCurrent: Bool,
+                          alignment: HorizontalAlignment)
+        -> some View {
+        VStack(alignment: alignment, spacing: 0) {
+            spaceLabel(item.title, size: 11.5,
+                       weight: isCurrent ? .bold : .medium,
+                       opacity: isCurrent ? 1 : 0.88)
+                .lineLimit(1)
+            if !item.subtitle.isEmpty {
+                spaceLabel(item.subtitle, size: 9.5,
+                           weight: .regular, opacity: 0.52)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: 124,
+               alignment: alignment == .leading
+                   ? .leading : .trailing)
+    }
+
+    private func openStar(_ item: MusicItem,
+                          items: [MusicItem],
+                          sourceBrowseID: String?) {
+        if item.videoID != nil {
+            let songs = items.filter { $0.videoID != nil }
+            let start = songs.firstIndex {
+                $0.id == item.id
+            } ?? 0
+            queueState.spacePlayRequest = SpacePlayRequest(
+                items: songs.isEmpty ? [item] : songs,
+                startAt: start,
+                sourceBrowseID: sourceBrowseID)
+        } else if item.browseID != nil {
+            trackLayer = 0
+            expanded = ExpandedList(
+                title: item.title, items: nil,
+                sourceBrowseID: item.browseID)
+            queueState.spaceOpenListRequest =
+                SpaceOpenListRequest(item: item)
+        }
+    }
+
+    /// 火星近接時の検索。入力欄は下線だけ、候補・履歴は
+    /// ラベル、結果は曲の星として現れる
+    @ViewBuilder
+    private func searchLayer(center: CGPoint, size: CGSize,
+                             date: Date) -> some View {
+        ZStack {
+            VStack(spacing: 8) {
+                TextField(L("曲名・アーティスト"),
+                          text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 16))
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                    .tint(.white)
+                    .submitLabel(.search)
+                    .focused($searchFieldFocused)
+                    .onSubmit {
+                        queueState.spaceSearchRequest =
+                            SpaceSearchRequest(
+                                query: searchText,
+                                submit: true)
+                    }
+                    .onChange(of: searchText) { _, text in
+                        queueState.spaceSearchRequest =
+                            SpaceSearchRequest(
+                                query: text, submit: false)
+                    }
+                    .frame(width: 250)
+                Rectangle()
+                    .fill(Color.white.opacity(0.45))
+                    .frame(width: 250, height: 1)
+            }
+            .position(x: size.width / 2,
+                      y: center.y + 96)
+            .zIndex(6)
+            if let expanded {
+                trackStars(
+                    items: expanded.items ?? nav.openedTracks,
+                    sourceBrowseID: expanded.sourceBrowseID,
+                    center: center, size: size,
+                    loading: expanded.items == nil
+                        && nav.isLoadingList)
+                expandedHeader(expanded.title)
+            } else if !search.searchResults.isEmpty {
+                trackStars(items: search.searchResults,
+                           sourceBrowseID: nil,
+                           center: center, size: size,
+                           loading: search.isSearching)
+            } else {
+                searchTerms(size: size)
+            }
+        }
+        .onAppear {
+            searchText = search.query
+            searchFieldFocused = true
+        }
+    }
+
+    /// 候補・履歴のラベル列
+    private func searchTerms(size: CGSize) -> some View {
+        let terms = search.suggestionsActive
+            ? search.searchSuggestions
+            : search.musicSearchHistory
+        return VStack(alignment: .leading, spacing: 4) {
+            if search.isSearching {
+                spaceLabel(L("取得中"), size: 12,
+                           weight: .regular, opacity: 0.6)
+            } else if let error = search.searchError {
+                spaceLabel(error, size: 12,
+                           weight: .regular, opacity: 0.6)
+                    .lineLimit(2)
+            } else if !terms.isEmpty {
+                spaceLabel(
+                    search.suggestionsActive
+                        ? L("候補") : L("検索履歴"),
+                    size: 10.5, weight: .regular,
+                    opacity: 0.5)
+                    .padding(.bottom, 4)
+                ForEach(Array(terms.prefix(8).enumerated()),
+                        id: \.offset) { _, term in
+                    Button {
+                        searchText = term
+                        queueState.spaceSearchRequest =
+                            SpaceSearchRequest(
+                                query: term, submit: true)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(Color.white
+                                    .opacity(0.75))
+                                .frame(width: 4, height: 4)
+                            spaceLabel(term, size: 13,
+                                       weight: .regular)
+                                .lineLimit(1)
+                        }
+                        .padding(.vertical, 7)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(term)
+                }
+            }
+        }
+        .frame(width: 250, alignment: .leading)
+        .position(x: size.width / 2,
+                  y: size.height * 0.74)
     }
 
     // MARK: - 飛行・離脱
@@ -1141,6 +2016,9 @@ struct SolarSystemView: View {
             to: nil, from: nil, for: nil)
         panVelocity = .zero
         zoomVelocity = 0
+        expanded = nil
+        trackLayer = 0
+        moonLayer = 0
         if reduceMotion {
             flight = nil
             arrive(at: id)
@@ -1168,20 +2046,28 @@ struct SolarSystemView: View {
     private func arrive(at id: String) {
         focusedID = id
         flight = nil
-        if let spec = spec(for: id) {
-            if let system = spec.systemIndex {
-                focusedSystem = system
-            } else {
-                // 土星（設定）は到着で設定シートを開く
-                onOpenSettings()
-            }
+        expanded = nil
+        trackLayer = 0
+        moonLayer = 0
+        if let system = spec(for: id)?.systemIndex {
+            // 取得トリガー用に星系を同期する
+            // （土星・太陽は星系なし）
+            focusedSystem = system
+        }
+        if id == "sun", let track {
+            queueState.spaceLyricsRequest =
+                SpaceLyricsRequest(trackID: track.id)
         }
     }
 
     /// 全体表示へ飛んで帰る
     private func departHome() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil, from: nil, for: nil)
         panVelocity = .zero
         zoomVelocity = 0
+        expanded = nil
         focusedID = nil
         if focusedSystem != nil {
             focusedSystem = nil
@@ -1203,6 +2089,10 @@ struct SolarSystemView: View {
 
     /// ピンチアウトで追従を離れ、自由航行に戻る
     private func detachFromFocus() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil, from: nil, for: nil)
+        expanded = nil
         focusedID = nil
         if focusedSystem != nil {
             focusedSystem = nil
@@ -1229,9 +2119,9 @@ struct SolarSystemView: View {
                         camZoom = effectiveZoom
                     } else if focusedID != nil {
                         // 追従中の空間ドラッグは受け付けない
-                        // （パネルのスクロールと競合しない
+                        // （衛星・星のタップと競合しない
                         // よう、離脱はピンチアウトと戻る
-                        // ボタンに寄せる）
+                        // ラベルに寄せる）
                         dragStartCenter = camCenter
                         return
                     }
