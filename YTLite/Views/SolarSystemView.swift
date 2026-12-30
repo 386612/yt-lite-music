@@ -1942,6 +1942,8 @@ struct SolarSystemView: View {
                     loading: expanded.items == nil
                         && nav.isLoadingList)
                 expandedHeader(expanded.title)
+            } else if search.suggestionsActive {
+                searchTerms(size: size)
             } else if !search.searchResults.isEmpty {
                 trackStars(items: search.searchResults,
                            sourceBrowseID: nil,
