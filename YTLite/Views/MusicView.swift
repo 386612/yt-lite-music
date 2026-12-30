@@ -7582,7 +7582,6 @@ private struct MusicViewContent: View {
     private func startCurrent() {
         guard queue.indices.contains(queueIndex) else { return }
         let video = queue[queueIndex]
-        session.presentedVideo = nil
         session.currentVideo = video
         session.isMusicTrack = true
         // 曲にSponsorBlockは不要（区間スキップで曲が飛ばないように）
@@ -7784,7 +7783,6 @@ private struct MusicViewContent: View {
         }
         queueIndex = index
         let video = queue[index]
-        session.presentedVideo = nil
         session.currentVideo = video
         session.isMusicTrack = true
         player.sponsorBlockEnabled = false
