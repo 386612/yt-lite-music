@@ -4737,11 +4737,9 @@ private struct MusicViewContent: View {
                             .clipped()
                             .clipShape(Circle())
                             .overlay {
-                                if let track {
-                                    SpacePlanetShade(
-                                        glowColor:
-                                            waveformColor(track))
-                                }
+                                SpacePlanetShade(
+                                    glowColor:
+                                        waveformColor(track))
                             }
                     }
                 }
