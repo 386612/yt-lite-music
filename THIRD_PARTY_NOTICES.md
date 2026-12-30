@@ -1,38 +1,8 @@
 # Third-party notices / 出典・第三者ライセンス
 
-YTLite 本体のソースコードは MIT License（[LICENSE](LICENSE)）です。
+YTLite Music 本体のソースコードは MIT License（[LICENSE](LICENSE)）です。
 ただし、アプリが実行時に取得する第三者のデータ・コンテンツには
 それぞれの権利・条件が適用され、MIT License の対象には含まれません。
-
-## DeArrow / SponsorBlock
-
-- プロジェクト: [DeArrow](https://dearrow.ajay.app/) /
-  [SponsorBlock](https://sponsor.ajay.app/)
-- 用途: 釣りサムネイル／タイトルの置き換え候補（DeArrow）、
-  スポンサー等の区間情報（SponsorBlock）の取得
-- データのライセンス: **CC BY-NC-SA 4.0**
-  （Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International）
-  <https://creativecommons.org/licenses/by-nc-sa/4.0/>
-- データの権利は DeArrow / SponsorBlock とその貢献者に帰属します。
-- **商用利用はできません。** 本アプリは無料・非商用です。
-  広告・有料機能等の収益化を行う場合は、データ利用条件を
-  再確認し、必要な許可を得てください。
-- 派生データベースを作成・配布する場合は、CC BY-NC-SA 4.0 の
-  表示（BY）・非営利（NC）・継承（SA）条件に従ってください。
-- アプリ内でも設定画面（DeArrow・SponsorBlock）に同旨を表示しています。
-
-## Return YouTube Dislike
-
-- プロジェクト: [Return YouTube Dislike](https://returnyoutubedislike.com/)
-  （API: <https://returnyoutubedislikeapi.com/>）
-- 用途: 動画ページの低評価ボタンへの低評価数の表示
-  （設定→表示でオン／オフ可能）。
-- 数は Return YouTube Dislike の推定値で、YouTube 公式の
-  実数ではありません。動画を開いた時に動画IDを送って取得し、
-  取得できない時は数なしで表示します。
-- データの権利は Return YouTube Dislike とその貢献者に帰属します。
-- アプリ内でも設定画面（DeArrow・SponsorBlock・低評価数）に
-  同旨を表示しています。
 
 ## 歌詞提供元（同期・プレーン）
 

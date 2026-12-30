@@ -2106,7 +2106,7 @@ private struct MusicViewContent: View {
 
     // MARK: - ヘッダー／タブ
 
-    /// 高さはYTLite側ホーム上部バー（HomeView.topBar）と揃える。
+    /// 高さはホーム上部バーと揃える。
     /// あちらは最大28pt（アバター）＋上下padding 8ずつで44pt。
     /// こちらもロゴ円を28ptにし、検索アイコンに36pt枠を付けず
     /// title3のまま、上下padding 8で同じ44ptにする

@@ -6,7 +6,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// 再生位置だけを持つ小さな購読単位。0.25秒ごとの位置更新で
-/// プレーヤー全体（PlayerView/MiniPlayerView）が
+/// プレーヤー全体が
 /// 再描画されないよう、シークバー・時間表示・プログレスだけが
 /// これを購読する
 @MainActor
