@@ -21,7 +21,7 @@ enum L10n {
         "銀河マップへ": "Galaxy Map",
         "惑星をタップして曲を探す": "Tap a planet to find music",
         "再生画面を開く": "Open Now Playing",
-        "ONにすると、ホーム・探す・ライブラリ・再生画面の背景が星空と星雲になり、アートワークが惑星として浮かびます。星雲の色は再生中の曲のアートワークに合わせ、低音で脈打ち、ビートで流れ星が流れます。描画負荷が増えるため、発熱や電池消費が気になる場合はOFFにしてください。": "When on, the Home, Search, Library, and Now Playing backgrounds become a starfield with nebulae, and the artwork floats as a planet. The nebula colors follow the playing song's artwork, pulsing with the bass and sending shooting stars on the beat. Rendering load increases, so turn it off if heat or battery use is a concern.",
+        "ONにするとタブが無くなり、銀河マップを起点に惑星をタップしてワープ移動する宇宙UIになります。背景は星空と星雲、アートワークは惑星として浮かび、星雲の色は再生中の曲に合わせ、低音で脈打ち、ビートで流れ星が流れます。描画負荷が増えるため、発熱や電池消費が気になる場合はOFFにしてください。": "When on, tabs disappear and the app becomes a space UI: tap planets on the Galaxy Map to warp between Home, Search, and Library. Backgrounds become a starfield with nebulae, artwork floats as a planet, nebula colors follow the playing song, pulsing with the bass and sending shooting stars on the beat. Rendering load increases, so turn it off if heat or battery use is a concern.",
         "ONにすると他アプリの音声と同時に再生できるが、ロック画面やコントロールセンターのNowPlaying表示とリモコン操作が出なくなる。": "When ON, audio can play at the same time as other apps, but Now Playing on the Lock Screen and Control Center and remote controls will not appear.",
         "あと%@分": "%@ min left",
         "あと%@時間": "%@ hours left",

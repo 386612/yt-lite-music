@@ -44,7 +44,8 @@ final class MusicNavigationState: ObservableObject {
     /// スペースモードで銀河マップを表示中か。
     /// 背景描画の可否判定と再生バーの出し分けに使う
     /// （通常モードでは常にfalseのまま）
-    @Published var galaxyMapVisible: Bool = false
+    @Published var galaxyMapVisible: Bool =
+        Settings.spaceMode
     /// 詳細の横ドラッグで曲行タップを抑止する状態。
     /// ラッパー（ジェスチャ側）と曲行（Button側）が
     /// 同じインスタンスを見る必要があるためここに置く。
@@ -1477,7 +1478,8 @@ private struct MusicViewContent: View {
             if undimmed {
                 return progress > 0.01
             }
-            return (tabIndex == nil
+            return !musicState.nav.galaxyMapVisible
+                && (tabIndex == nil
                     || musicState.nav.tab == tabIndex)
                 && progress < 0.5
         }
@@ -1539,6 +1541,7 @@ private struct MusicViewContent: View {
         let musicState = state
         return {
             presented.wrappedValue
+                && !musicState.nav.galaxyMapVisible
                 && musicState.nav.tab == tabIndex
                 && musicState.nav.openedList != nil
                 && musicState.nowPlaying.nowPlayingProgress < 0.5
@@ -1558,16 +1561,26 @@ private struct MusicViewContent: View {
             sharedBackground(tabIndex: index)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                header
-            }
-            .background {
-                // アートワーク背景時は被せを薄くして浮かせない
-                YTFrostedBackground(
-                    overlayOpacity: spaceMode ? 0.05
-                        : musicAmbientBackground
-                        && currentTrack != nil ? 0.08 : 0.65)
-                    .ignoresSafeArea(edges: .top)
+            if spaceMode {
+                // 銀河マップ型ではロゴ／検索／歯車の
+                // ヘッダーを出さず、Root側の
+                // 「銀河マップへ」導線に譲る。
+                // 高さだけ従来通り確保する
+                Color.clear.frame(height: 44)
+            } else {
+                VStack(spacing: 0) {
+                    header
+                }
+                .background {
+                    // アートワーク背景時は被せを薄くして
+                    // 浮かせない
+                    YTFrostedBackground(
+                        overlayOpacity:
+                            musicAmbientBackground
+                            && currentTrack != nil
+                            ? 0.08 : 0.65)
+                        .ignoresSafeArea(edges: .top)
+                }
             }
         }
         // 背景は上の.backgroundで敷く
@@ -1672,7 +1685,9 @@ private struct MusicViewContent: View {
                     .padding(.horizontal, 16).padding(.vertical, 10)
                     .background(Color(white: 0.22))
                     .clipShape(Capsule())
-                    .padding(.bottom, tabBarFootprint
+                    .padding(.bottom, spaceMode
+                             ? (currentTrack == nil ? 28 : 104)
+                             : tabBarFootprint
                              + (currentTrack == nil ? 13 : 81))
                     .transition(.opacity)
             }
@@ -1705,14 +1720,32 @@ private struct MusicViewContent: View {
                 .opacity(currentTrack == nil ? 0
                          : smoothStep(nowPlayingProgress / 0.9))
             if currentTrack != nil {
-                nowPlayingBar
-                    .padding(.horizontal, 8)
-                    // タブバーの占有高さ＋隙間8
-                    .padding(.bottom, tabBarFootprint + 8)
-                    // 展開に合わせて早めに消す（アートワークだけが
-                    // オーバーレイで残って大きくなっていく）
-                    .opacity(1 - smoothStep(nowPlayingProgress / 0.6))
-                    .allowsHitTesting(nowPlayingProgress < 0.5)
+                if spaceMode {
+                    // 銀河マップ型では再生バーを出さず、
+                    // 右下に浮遊ミニ惑星を置く。マップ
+                    // 表示中は中心惑星と重なるため枠だけ
+                    // 残して見た目と判定を消す
+                    spaceMiniPlanet
+                        .opacity(state.nav.galaxyMapVisible
+                                 ? 0
+                                 : 1 - smoothStep(
+                                     nowPlayingProgress / 0.6))
+                        .allowsHitTesting(
+                            !state.nav.galaxyMapVisible
+                            && nowPlayingProgress < 0.5)
+                } else {
+                    nowPlayingBar
+                        .padding(.horizontal, 8)
+                        // タブバーの占有高さ＋隙間8
+                        .padding(.bottom, tabBarFootprint + 8)
+                        // 展開に合わせて早めに消す
+                        // （アートワークだけがオーバーレイで
+                        // 残って大きくなっていく）
+                        .opacity(1 - smoothStep(
+                            nowPlayingProgress / 0.6))
+                        .allowsHitTesting(
+                            nowPlayingProgress < 0.5)
+                }
             }
             if let track = currentTrack {
                 // 常駐させてアートワーク枠を実測しておく。
@@ -1733,6 +1766,17 @@ private struct MusicViewContent: View {
                         .transition(.opacity)
                         .zIndex(3)
                 }
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            // 浮遊ミニ惑星の再生ボタン。アートワーク
+            // オーバーレイより上に重ねる
+            if spaceMode, !state.nav.galaxyMapVisible,
+               currentTrack != nil,
+               nowPlayingProgress < 0.5 {
+                spaceMiniPlanetPlayButton
+                    .padding(.trailing, 10)
+                    .padding(.bottom, 16)
             }
         }
         .onPreferenceChange(MusicArtworkFrameKey.self) { frames in
@@ -2255,6 +2299,9 @@ private struct MusicViewContent: View {
     /// それ以外（通常Liquid Glass・旧iOS）はシステム
     /// タブバーで、Music表示中はボタンだけが切り替わる
     private var useFloatingTabBar: Bool {
+        // 銀河マップ型ではタブバーが無いため、
+        // コンテンツを画面下端まで伸ばす側に倒す
+        if spaceMode { return true }
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             return false
@@ -2269,6 +2316,8 @@ private struct MusicViewContent: View {
     /// システム型は浮遊カプセル／従来型とも上端まで
     /// おおよそ44〜49ptのため、隙間を見て44ptとする
     private var tabBarFootprint: CGFloat {
+        // 銀河マップ型ではタブバー自体が無い
+        if spaceMode { return 0 }
         if useFloatingTabBar { return 44 }
         #if compiler(>=6.2)
         if liquidGlass, #available(iOS 26.0, *) {
@@ -4664,6 +4713,97 @@ private struct MusicViewContent: View {
 
     // MARK: - 再生バー／再生画面
 
+    /// スペースモードの浮遊ミニ惑星。再生バーの代わりに
+    /// 右下へ置き、アートワークの実物はオーバーレイが
+    /// この枠へ描く（展開遷移の起点になる）。
+    /// アートワークレイヤーを出さない時は枠自体に画像を残す
+    private var spaceMiniPlanet: some View {
+        let track = currentTrack
+        return HStack {
+            Spacer()
+            Color.clear
+                .frame(width: 58, height: 58)
+                .overlay {
+                    if hidesArtworkLayer, let track {
+                        CachedImage(
+                            url: artwork(track.thumbnailURL,
+                                         size: 256),
+                            maxPixelSize: 256, fadesIn: false,
+                            cropsBlackBars: !keepBlackBarIDs
+                                .contains(track.id))
+                            .id(keepBlackBarIDs
+                                .contains(track.id))
+                            .frame(width: 58, height: 58)
+                            .clipped()
+                            .clipShape(Circle())
+                            .overlay {
+                                if let track {
+                                    SpacePlanetShade(
+                                        glowColor:
+                                            waveformColor(track))
+                                }
+                            }
+                    }
+                }
+                .background {
+                    // 惑星のグロー
+                    if let track {
+                        Circle()
+                            .fill(waveformColor(track)
+                                .opacity(0.40))
+                            .blur(radius: 22)
+                            .scaleEffect(1.25)
+                    }
+                }
+                .background {
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: MusicArtworkFrameKey.self,
+                            value: ["bar": geo.frame(
+                                in: .global)])
+                    }
+                }
+                .contentShape(Circle())
+                .onTapGesture { openNowPlaying() }
+                .accessibilityLabel(
+                    L("再生画面を開く"))
+        }
+        .padding(.trailing, 20)
+        .padding(.bottom, 26)
+    }
+
+    /// 浮遊ミニ惑星の再生／一時停止ボタン。
+    /// アートワークオーバーレイより上に重ねるため
+    /// chromeStack側で別に置く
+    private var spaceMiniPlanetPlayButton: some View {
+        Button {
+            player.togglePlayPause()
+        } label: {
+            ZStack {
+                Image(systemName: "play.fill")
+                    .opacity(player.isPlaybackActive ? 0 : 1)
+                Image(systemName: "pause.fill")
+                    .opacity(player.isPlaybackActive ? 1 : 0)
+            }
+            .font(.system(size: 13))
+            .foregroundColor(.white)
+            .frame(width: 34, height: 34)
+            .background(Color.black.opacity(0.45))
+            .clipShape(Circle())
+            .overlay {
+                Circle().stroke(
+                    Color.white.opacity(0.42),
+                    lineWidth: 1)
+            }
+            .animation(.easeInOut(duration: 0.25),
+                       value: player.isPlaybackActive)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            L(player.isPlaybackActive ? "一時停止" : "再生"))
+    }
+
     private var nowPlayingBar: some View {
         let track = currentTrack
         return HStack(spacing: 10) {
@@ -5374,14 +5514,25 @@ private struct MusicViewContent: View {
             && !spaceMode)
             || abs(fullWidth - fullHeight) > 2
             ? 16 : fullWidth / 2
-        let cornerRadius = (5 + (fullCornerRadius - 5)
-                            * progress) / scale
+        // スペースモードのミニ表示は浮遊惑星として
+        // 最初から円形にする（通常は角丸四角）
+        let miniCornerRadius: CGFloat = spaceMode ? 29 : 5
+        let cornerRadius = (miniCornerRadius
+            + (fullCornerRadius - miniCornerRadius)
+            * progress) / scale
         // アートワークオフ時・歌詞表示中はこの
         // オーバーレイ自体が挿入されない（chromeBody側で
         // 除外）。ここでの判定は取り外しフェード中の
         // 二重防御
-        let expandedOpacity = hidesArtworkLayer
+        var expandedOpacity = hidesArtworkLayer
             ? min(max((1 - progress) / 0.4, 0), 1) : 1
+        // 銀河マップ表示中は中心惑星が実物なので、
+        // ミニ位置のオーバーレイは隠す。展開が始まったら
+        // ワープのフラッシュに紛れて現れる
+        if spaceMode, state.nav.galaxyMapVisible,
+           progress < 0.5 {
+            expandedOpacity = 0
+        }
         // 画像は1枚だけ。展開前は256px、展開後は設定画質
         // （256 / 544 / 720 / 1080px）に差し替える
         // （取得待ちの間は256pxを代わりに表示し、
@@ -5422,7 +5573,7 @@ private struct MusicViewContent: View {
             if spaceMode {
                 SpacePlanetShade(
                     glowColor: waveformColor(track))
-                    .opacity(progress)
+                    .opacity(max(progress, 0.85))
             }
         }
         .background {
@@ -5476,7 +5627,10 @@ private struct MusicViewContent: View {
         // アートワークを消している間は見えない判定を残さない
         // （下プルは再生画面全体のジェスチャで受ける）
         .allowsHitTesting(!(hidesArtworkLayer
-                            && progress > 0.5))
+                            && progress > 0.5)
+                          && !(spaceMode
+                               && state.nav.galaxyMapVisible
+                               && progress < 0.5))
     }
 
     /// 円形波形の色。アートワークの代表色を、
