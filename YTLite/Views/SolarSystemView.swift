@@ -137,6 +137,9 @@ struct SolarSystemView: View {
     /// ズーム1で1AUあたりのpt数（基準幅390pt）。
     /// 土星軌道（9.58AU）が画面幅に収まる値
     private static let baseScale: CGFloat = 16.5
+    /// 全体表示のズーム。土星軌道の外側にも黒い
+    /// 空間を残し、惑星が中央に固まって見えない構図
+    private static let overviewZoom: Double = 0.85
 
     // MARK: - シミュレーション状態
 
@@ -145,7 +148,7 @@ struct SolarSystemView: View {
     @State private var simPausedAt: Date?
     /// カメラ中心（AU、yは画面下向き）とズーム
     @State private var camCenter = CGPoint.zero
-    @State private var camZoom: Double = 1
+    @State private var camZoom: Double = overviewZoom
     /// 慣性速度（AU/秒とズーム対数/秒）
     @State private var panVelocity = CGVector.zero
     @State private var zoomVelocity: Double = 0
@@ -309,7 +312,8 @@ struct SolarSystemView: View {
                               days: Double,
                               size: CGSize) -> Camera {
         guard let targetID = flight.targetID else {
-            return Camera(center: .zero, zoom: 1)
+            return Camera(center: .zero,
+                          zoom: Self.overviewZoom)
         }
         return focusCamera(id: targetID, days: days,
                            size: size)
@@ -322,7 +326,8 @@ struct SolarSystemView: View {
                           zoom: 2.2)
         }
         guard let spec = spec(for: id) else {
-            return Camera(center: .zero, zoom: 1)
+            return Camera(center: .zero,
+                          zoom: Self.overviewZoom)
         }
         var center = planetPosition(spec, days: days)
         // 惑星を画面の高さ38%の位置に置き、周りに
@@ -688,7 +693,7 @@ struct SolarSystemView: View {
     // MARK: - 太陽（再生中の曲）
 
     private func sunDiameter(zoom: Double) -> CGFloat {
-        CGFloat(min(150, max(34, 54 * pow(zoom, 0.35))))
+        CGFloat(min(120, max(26, 38 * pow(zoom, 0.35))))
     }
 
     private func sunView(date: Date, camera: Camera,
@@ -717,7 +722,7 @@ struct SolarSystemView: View {
             }
         } label: {
             ZStack {
-                SpacePlanetGlow(color: glowColor, opacity: 0.30,
+                SpacePlanetGlow(color: glowColor, opacity: 0.20,
                                 diameter: diameter * 2.1)
                 if let track, let url = track.thumbnailURL {
                     CachedImage(
@@ -738,8 +743,7 @@ struct SolarSystemView: View {
                                     blue: 0.16),
                         diameter: diameter)
                 }
-                SpacePlanetShade(glowColor: glowColor)
-                    .frame(width: diameter, height: diameter)
+                // 太陽自体は光源なので昼夜の影は付けない
                 // 再生進行の公転リング: 曲の進行が
                 // 太陽の周りを1周する
                 if track != nil {
@@ -782,7 +786,7 @@ struct SolarSystemView: View {
         // 直径比は実物通り。絶対サイズは全体表示で
         // 地球が小さな点になる倍率にし、ズームでは
         // 視野に合わせて緩やかに育てる
-        CGFloat(max(3, 8.5 * spec.diameterRatio
+        CGFloat(max(3, 6.4 * spec.diameterRatio
                     * pow(zoom, 0.8) * depth))
     }
 
@@ -800,21 +804,15 @@ struct SolarSystemView: View {
         let diameter = planetDiameter(spec, zoom: camera.zoom,
                                       depth: depth)
         let isFocused = focusedID == spec.id
-        // マーカーは惑星の外側（太陽と反対方向）へ
-        // ずらして置く。全体表示で地球・火星が太陽の
-        // 円盤に重なっても読めて押せるように
         let sunPos = screenPosition(world: .zero,
                                     camera: camera, size: size)
-        let outward = CGVector(dx: pos.x - sunPos.x,
-                               dy: pos.y - sunPos.y)
-        let outwardLength = max(hypot(outward.dx, outward.dy),
-                                1)
-        let markerOffset = diameter / 2 + 26
-        let markerPos = CGPoint(
-            x: pos.x + outward.dx / outwardLength
-                * markerOffset,
-            y: pos.y + outward.dy / outwardLength
-                * markerOffset)
+        // マーカーは太陽・他の惑星・他のマーカー・
+        // 画面端と重ならない方向へ退避させる
+        // （全体表示で惑星が固まってもラベルで辿れる）
+        let marker = markerPlacement(
+            spec, pos: pos, diameter: diameter,
+            days: days, camera: camera, size: size,
+            sunPos: sunPos)
         let showMarker = !isFocused && diameter < 170
         return ZStack {
             Button {
@@ -825,7 +823,7 @@ struct SolarSystemView: View {
             } label: {
                 ZStack {
                     SpacePlanetGlow(
-                        color: spec.dark, opacity: 0.20,
+                        color: spec.dark, opacity: 0.10,
                         diameter: diameter * 1.9)
                     if spec.kind == .saturn {
                         SaturnRingView(diameter: diameter)
@@ -835,9 +833,26 @@ struct SolarSystemView: View {
                             kind: spec.kind,
                             light: spec.light, dark: spec.dark,
                             diameter: diameter)
-                        SpacePlanetShade(glowColor: spec.light)
+                        // 光源は中心の太陽。昼側は太陽を
+                        // 向き、ターミネーターは反対側に付く
+                        SpacePlanetShade(
+                            glowColor: spec.light,
+                            lightDirection: CGVector(
+                                dx: sunPos.x - pos.x,
+                                dy: sunPos.y - pos.y))
+                        if spec.kind == .saturn {
+                            // 環の影が本体に落ちる細い帯
+                            Capsule()
+                                .fill(Color.black.opacity(0.30))
+                                .frame(width: diameter * 1.04,
+                                       height: diameter * 0.075)
+                                .rotationEffect(.degrees(-16))
+                                .offset(y: diameter * 0.12)
+                                .blur(radius: diameter * 0.02)
+                        }
                     }
                     .frame(width: diameter, height: diameter)
+                    .clipShape(Circle())
                     .drawingGroup()
                     if spec.kind == .saturn {
                         SaturnRingView(diameter: diameter)
@@ -862,25 +877,119 @@ struct SolarSystemView: View {
             .accessibilityLabel(
                 "\(L(spec.labelKey)) · \(L(spec.nameKey))")
             if showMarker {
-                planetMarker(spec, position: markerPos)
+                planetMarker(spec, position: marker.point,
+                             flipped: marker.flipped)
             }
         }
     }
 
 
-    /// 惑星マーカー（リーダー線＋機能名・惑星名・AU）
+    /// マーカーの置き場所。惑星の周囲8方向の候補を
+    /// 太陽・他の惑星・他のマーカー・画面端との
+    /// 重なりで採点し、最も空いた方向を選ぶ。
+    /// 基本は太陽と反対方向（外側）を優先する
+    private func markerPlacement(
+        _ spec: PlanetSpec, pos: CGPoint,
+        diameter: CGFloat, days: Double,
+        camera: Camera, size: CGSize,
+        sunPos: CGPoint) -> (point: CGPoint, flipped: Bool) {
+        let outwardAngle: Double = atan2(
+            Double(pos.y - sunPos.y),
+            Double(pos.x - sunPos.x))
+        let offset: CGFloat = diameter / 2 + 42
+        // 避ける対象（中心と半径）: 太陽と他の惑星
+        var obstacles: [(point: CGPoint, radius: CGFloat)] =
+            [(sunPos,
+              sunDiameter(zoom: camera.zoom) / 2 + 30)]
+        var otherMarkers: [CGPoint] = []
+        for other in Self.planets where other.id != spec.id {
+            let otherWorld: CGPoint = planetPosition(
+                other, days: days)
+            let otherPos: CGPoint = screenPosition(
+                world: otherWorld, camera: camera, size: size)
+            let otherDepth: Double = 0.86 + 0.14
+                * Double(otherWorld.y) / other.au
+            let otherDiameter: CGFloat = planetDiameter(
+                other, zoom: camera.zoom, depth: otherDepth)
+            obstacles.append(
+                (otherPos, otherDiameter / 2 + 26))
+            // 他マーカーの既定位置（外側）も避ける
+            let otherAngle: Double = atan2(
+                Double(otherPos.y - sunPos.y),
+                Double(otherPos.x - sunPos.x))
+            let otherOffset: CGFloat = otherDiameter / 2 + 42
+            otherMarkers.append(CGPoint(
+                x: otherPos.x
+                    + CGFloat(cos(otherAngle)) * otherOffset,
+                y: otherPos.y
+                    + CGFloat(sin(otherAngle)) * otherOffset))
+        }
+        let turns: [Double] = [0, 0.7, -0.7, 1.4, -1.4,
+                               2.1, -2.1, Double.pi]
+        var bestPoint = pos
+        var bestScore: Double = -Double.infinity
+        var bestFlipped = false
+        for turn in turns {
+            let angle: Double = outwardAngle + turn
+            let candidate = CGPoint(
+                x: pos.x + CGFloat(cos(angle)) * offset,
+                y: pos.y + CGFloat(sin(angle)) * offset)
+            var score: Double = -abs(turn) * 7
+            // 画面端（ラベル幅と上下の余白）
+            score -= Double(max(64 - candidate.x, 0)) * 2.2
+            score -= Double(max(
+                candidate.x - (size.width - 64), 0)) * 2.2
+            score -= Double(max(78 - candidate.y, 0)) * 2.2
+            score -= Double(max(
+                candidate.y - (size.height - 72), 0)) * 2.2
+            for obstacle in obstacles {
+                let distance: CGFloat = hypot(
+                    candidate.x - obstacle.point.x,
+                    candidate.y - obstacle.point.y)
+                if distance < obstacle.radius {
+                    score -= Double(
+                        obstacle.radius - distance) * 3
+                }
+            }
+            for otherMarker in otherMarkers {
+                let distance: CGFloat = hypot(
+                    candidate.x - otherMarker.x,
+                    candidate.y - otherMarker.y)
+                if distance < 82 {
+                    score -= Double(82 - distance) * 1.6
+                }
+            }
+            if score > bestScore {
+                bestScore = score
+                bestPoint = candidate
+                bestFlipped = cos(angle) < 0
+            }
+        }
+        return (bestPoint, bestFlipped)
+    }
+
+    private var markerLeaderLine: some View {
+        Rectangle()
+            .fill(Color(red: 0.75, green: 0.82,
+                        blue: 1.0).opacity(0.45))
+            .frame(width: 18, height: 1)
+    }
+
+    /// 惑星マーカー（リーダー線＋機能名・惑星名・AU）。
+    /// 惑星の左側に置く時は文字と線の左右を入れ替える
     private func planetMarker(_ spec: PlanetSpec,
-                              position: CGPoint) -> some View {
+                              position: CGPoint,
+                              flipped: Bool) -> some View {
         Button {
             guard !dragSuppressed() else { return }
             fly(to: spec.id)
         } label: {
             HStack(spacing: 7) {
-                Rectangle()
-                    .fill(Color(red: 0.75, green: 0.82,
-                                blue: 1.0).opacity(0.55))
-                    .frame(width: 20, height: 1)
-                VStack(alignment: .leading, spacing: 0) {
+                if !flipped {
+                    markerLeaderLine
+                }
+                VStack(alignment: flipped ? .trailing
+                       : .leading, spacing: 0) {
                     Text(verbatim: L(spec.labelKey))
                         .font(.system(size: 12, weight: .bold))
                         .shadow(color: .black.opacity(0.85),
@@ -891,6 +1000,9 @@ struct SolarSystemView: View {
                         .foregroundColor(.white.opacity(0.62))
                         .shadow(color: .black.opacity(0.85),
                                 radius: 5)
+                }
+                if flipped {
+                    markerLeaderLine
                 }
             }
             .padding(.horizontal, 8)
@@ -2151,7 +2263,7 @@ struct SolarSystemView: View {
         if reduceMotion {
             flight = nil
             camCenter = .zero
-            camZoom = 1
+            camZoom = Self.overviewZoom
             return
         }
         flight = Flight(
@@ -2160,7 +2272,8 @@ struct SolarSystemView: View {
             startZoom: effectiveZoom,
             startDate: Date(),
             duration: 1.05
-                + min(0.9, abs(log(1 / effectiveZoom)) * 0.4))
+                + min(0.9, abs(log(Self.overviewZoom
+                                   / effectiveZoom)) * 0.4))
     }
 
     /// ピンチアウトで追従を離れ、自由航行に戻る
@@ -2323,7 +2436,7 @@ struct SolarSystemView: View {
             } else {
                 self.flight = nil
                 camCenter = .zero
-                camZoom = 1
+                camZoom = Self.overviewZoom
             }
             return
         }

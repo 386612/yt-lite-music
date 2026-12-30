@@ -80,23 +80,21 @@ struct GalaxyProceduralPlanet: View {
 
     var body: some View {
         ZStack {
+            // 表面の地色は均一にし、明暗は太陽方向の
+            // シェーディング（SpacePlanetShade）に任せる。
+            // 中心寄りの放射グラデーションを残すと
+            // 光源が二重になって平面的に見える
             Circle()
-                .fill(RadialGradient(
-                    stops: [
-                        .init(color: light, location: 0),
-                        .init(color: dark, location: 0.78),
-                        .init(color: dark.opacity(0.9),
-                              location: 1),
-                    ],
-                    center: UnitPoint(x: 0.34, y: 0.30),
-                    startRadius: 0,
-                    endRadius: diameter * 0.9))
+                .fill(LinearGradient(
+                    colors: [light, dark],
+                    startPoint: .top,
+                    endPoint: .bottom))
             surface
         }
         .frame(width: diameter, height: diameter)
         .clipShape(Circle())
         .overlay {
-            Circle().stroke(Color.white.opacity(0.14),
+            Circle().stroke(Color.white.opacity(0.06),
                             lineWidth: 0.6)
         }
         .allowsHitTesting(false)
@@ -245,20 +243,20 @@ struct GalaxyProceduralPlanet: View {
             // 緯度帯。明帯（クリーム）と暗帯（茶）を
             // 交互に、太さと濃さを変えて重ねる
             ForEach(
-                [(-0.38, 0.13, 0.30), (-0.27, 0.09, 0.12),
-                 (-0.18, 0.11, 0.42), (-0.07, 0.10, 0.10),
-                 (0.03, 0.12, 0.36), (0.15, 0.09, 0.14),
-                 (0.25, 0.11, 0.40), (0.37, 0.12, 0.26)]
+                [(-0.38, 0.13, 0.48), (-0.27, 0.09, 0.20),
+                 (-0.18, 0.11, 0.64), (-0.07, 0.10, 0.16),
+                 (0.03, 0.12, 0.56), (0.15, 0.09, 0.22),
+                 (0.25, 0.11, 0.60), (0.37, 0.12, 0.42)]
                     as [(CGFloat, CGFloat, Double)],
                 id: \.0) { band in
                 Ellipse()
-                    .fill(Color(red: 0.58, green: 0.42,
-                                blue: 0.26)
+                    .fill(Color(red: 0.48, green: 0.32,
+                                blue: 0.18)
                         .opacity(band.2))
                     .frame(width: diameter * 1.08,
                            height: diameter * band.1)
                     .offset(y: diameter * band.0)
-                    .blur(radius: diameter * 0.018)
+                    .blur(radius: diameter * 0.010)
             }
             // 帯の境界の波打ち（小さい渦の連なり）
             ForEach(
@@ -316,23 +314,23 @@ struct GalaxyProceduralPlanet: View {
     private var saturnSurface: some View {
         ZStack {
             ForEach(
-                [(-0.30, 0.11, 0.14), (-0.16, 0.09, 0.08),
-                 (-0.03, 0.12, 0.16), (0.11, 0.09, 0.09),
-                 (0.24, 0.11, 0.13), (0.37, 0.10, 0.10)]
+                [(-0.30, 0.11, 0.30), (-0.16, 0.09, 0.16),
+                 (-0.03, 0.12, 0.34), (0.11, 0.09, 0.18),
+                 (0.24, 0.11, 0.28), (0.37, 0.10, 0.22)]
                     as [(CGFloat, CGFloat, Double)],
                 id: \.0) { band in
                 Ellipse()
-                    .fill(Color(red: 0.62, green: 0.52,
-                                blue: 0.34)
+                    .fill(Color(red: 0.54, green: 0.43,
+                                blue: 0.26)
                         .opacity(band.2))
                     .frame(width: diameter * 1.08,
                            height: diameter * band.1)
                     .offset(y: diameter * band.0)
-                    .blur(radius: diameter * 0.025)
+                    .blur(radius: diameter * 0.014)
             }
             // 赤道の明るい帯
             Ellipse()
-                .fill(Color.white.opacity(0.20))
+                .fill(Color.white.opacity(0.12))
                 .frame(width: diameter * 1.05,
                        height: diameter * 0.14)
                 .offset(y: diameter * 0.04)

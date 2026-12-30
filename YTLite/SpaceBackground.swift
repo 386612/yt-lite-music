@@ -750,62 +750,91 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
 }
 
 /// 惑星化したアートワークへ重ねる球面シェーディング。
-/// 光源は左上方向で全惑星共通。ターミネーター
-/// （昼夜境界）は大気の散乱で柔らかく、夜側は
-/// ほぼ真っ暗に地球照程度の微光だけ残す。大気の
-/// リムは薄く、昼側だけに付く。円形に切り抜かれた
-/// アートワークの上に重ねて使う
+/// 光源方向は呼び出し側が渡す（太陽系では中心の太陽
+/// 方向、単体表示では左上）。ターミネーター（昼夜
+/// 境界）は光源と反対側に付き、夜側はほぼ真っ暗に
+/// 地球照程度の微光だけ残す。大気のリムは薄く、
+/// 昼側だけに付く。円形に切り抜かれたアートワークの
+/// 上に重ねて使う。グラデーションの半径は実寸に
+/// 合わせる（固定半径だと小さい惑星で夜側が
+/// 落ちきらず平面的に見える）
 struct SpacePlanetShade: View {
     var glowColor: Color
+    /// 光源への方向（画面座標、正規化前でよい）
+    var lightDirection = CGVector(dx: -0.7, dy: -0.7)
+
+    private var light: CGVector {
+        let length = max(hypot(lightDirection.dx,
+                               lightDirection.dy), 0.001)
+        return CGVector(dx: lightDirection.dx / length,
+                        dy: lightDirection.dy / length)
+    }
+
+    /// 光源側の端点（UnitPoint）
+    private var lightPoint: UnitPoint {
+        UnitPoint(x: 0.5 + light.dx * 0.5,
+                  y: 0.5 + light.dy * 0.5)
+    }
+
+    /// 夜側の端点（UnitPoint）
+    private var nightPoint: UnitPoint {
+        UnitPoint(x: 0.5 - light.dx * 0.5,
+                  y: 0.5 - light.dy * 0.5)
+    }
 
     var body: some View {
-        ZStack {
-            // 明暗境界（左上=昼、右下=夜）。昼側の
-            // 持ち上げは僅かに、夜側は深く落とす
-            Ellipse()
-                .fill(RadialGradient(
-                    stops: [
-                        .init(color: .white.opacity(0.10),
-                              location: 0),
-                        .init(color: .clear, location: 0.38),
-                        .init(color: .black.opacity(0.20),
-                              location: 0.66),
-                        .init(color: .black.opacity(0.55),
-                              location: 0.86),
-                        .init(color: .black.opacity(0.80),
-                              location: 1),
-                    ],
-                    center: UnitPoint(x: 0.30, y: 0.26),
-                    startRadius: 0, endRadius: 300))
-            // 夜側の地球照（星雲色のごく弱い反射）
-            Ellipse()
-                .fill(LinearGradient(
-                    colors: [.clear,
-                             glowColor.opacity(0.07)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing))
-            // 大気のリムライト。blurの代わりに太く薄い
-            // 線と細く濃い線の二重描きで柔らかさを出す
-            // （オフスクリーン描画を避ける）
-            Ellipse()
-                .stroke(LinearGradient(
-                    colors: [glowColor.opacity(0.18),
-                             glowColor.opacity(0.05),
-                             Color.clear],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing),
-                        lineWidth: 2.5)
-            Ellipse()
-                .stroke(LinearGradient(
-                    colors: [glowColor.opacity(0.55),
-                             glowColor.opacity(0.14),
-                             Color.clear],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing),
-                        lineWidth: 1.2)
-            Ellipse()
-                .stroke(Color.white.opacity(0.16),
-                        lineWidth: 0.5)
+        GeometryReader { geo in
+            let diameter: CGFloat = max(
+                min(geo.size.width, geo.size.height), 1)
+            ZStack {
+                // 明暗境界（光源側=昼、反対側=夜）。
+                // 昼側の持ち上げは僅かに、夜側は深く落とす
+                Ellipse()
+                    .fill(RadialGradient(
+                        stops: [
+                            .init(color: .white.opacity(0.08),
+                                  location: 0),
+                            .init(color: .clear,
+                                  location: 0.34),
+                            .init(color: .black.opacity(0.28),
+                                  location: 0.62),
+                            .init(color: .black.opacity(0.68),
+                                  location: 0.84),
+                            .init(color: .black.opacity(0.90),
+                                  location: 1),
+                        ],
+                        center: UnitPoint(
+                            x: 0.5 + light.dx * 0.34,
+                            y: 0.5 + light.dy * 0.34),
+                        startRadius: 0,
+                        endRadius: diameter * 0.88))
+                // 夜側の地球照（星雲色のごく弱い反射）
+                Ellipse()
+                    .fill(LinearGradient(
+                        colors: [.clear,
+                                 glowColor.opacity(0.06)],
+                        startPoint: lightPoint,
+                        endPoint: nightPoint))
+                // 大気のリムライト。blurの代わりに太く薄い
+                // 線と細く濃い線の二重描きで柔らかさを出す
+                // （オフスクリーン描画を避ける）
+                Ellipse()
+                    .stroke(LinearGradient(
+                        colors: [glowColor.opacity(0.16),
+                                 glowColor.opacity(0.04),
+                                 Color.clear],
+                        startPoint: lightPoint,
+                        endPoint: nightPoint),
+                            lineWidth: 2.5)
+                Ellipse()
+                    .stroke(LinearGradient(
+                        colors: [glowColor.opacity(0.50),
+                                 glowColor.opacity(0.12),
+                                 Color.clear],
+                        startPoint: lightPoint,
+                        endPoint: nightPoint),
+                            lineWidth: 1.2)
+            }
         }
         .allowsHitTesting(false)
     }
