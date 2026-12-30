@@ -180,6 +180,24 @@ final class MusicLibraryState: ObservableObject {
     var persistedLoadedScope: String?
 }
 
+/// スペースモード（太陽系シミュレーション）からの
+/// 再生要求。おすすめ曲の彗星タップで、既存の
+/// playQueue経路（chrome側）へ渡すための受け口。
+/// 同じ曲の再タップでも発火するようIDで区別する
+struct SpacePlayRequest: Equatable {
+    let id = UUID()
+    var items: [MusicItem]
+    var startAt: Int
+}
+
+/// スペースモードのキュー小惑星帯タップによる
+/// キュー内ジャンプ要求（キューシートの行タップと
+/// 同じ処理をchrome側で行う）
+struct SpaceQueueJumpRequest: Equatable {
+    let id = UUID()
+    var index: Int
+}
+
 /// キュー再生（曲行の現在曲・いいね表示でも使う）
 final class MusicQueueState: ObservableObject {
     @Published var queue: [VideoItem] = []
@@ -201,6 +219,11 @@ final class MusicQueueState: ObservableObject {
     /// 表示には使わないため購読対象外
     var playbackRequestGeneration = 0
     @Published var repeatMode: Int = 0
+    /// スペースモードからの再生／ジャンプ要求
+    /// （chrome側がonChangeで受けて既存経路で再生する）
+    @Published var spacePlayRequest: SpacePlayRequest?
+    @Published var spaceQueueJumpRequest:
+        SpaceQueueJumpRequest?
     @Published var likedIDs: Set<String> = []
     /// いいね送信中の曲ID（連打でサーバーと表示が
     /// 食い違わないよう直列化。表示には使わない）
@@ -2077,6 +2100,19 @@ private struct MusicViewContent: View {
                     })
             }
             updateWaveformAnalyzer()
+        }
+        .onChange(of: state.queueState.spacePlayRequest) {
+            _, request in
+            // おすすめ曲の彗星タップ。曲行タップと同じ
+            // playQueue経路で再生する（オフライン絞り込み
+            // 等も既存処理に任せる）
+            guard let request else { return }
+            playQueue(request.items, startAt: request.startAt)
+        }
+        .onChange(of: state.queueState.spaceQueueJumpRequest) {
+            _, request in
+            guard let request else { return }
+            selectQueueIndex(request.index)
         }
         .onChange(of: session.musicNowPlayingRequestCounter) { _, _ in
             // YTLite側ミニプレーヤーのタップでMusicへ切り替わった時、
@@ -6745,38 +6781,44 @@ private struct MusicViewContent: View {
             player: player,
             artworkURL: { artwork($0, size: 256) },
             onSelect: { index in
-                // キューから選んだ再生が最新。取得待ちの
-                // シャッフル開始等で後から上書きしない
-                invalidatePendingPlaybackRequest()
                 showQueue = false
-                if musicCache.isOffline,
-                   queue.indices.contains(index),
-                   musicCache.fileURL(
-                       for: queue[index].id) == nil {
-                    // オフライン時は未キャッシュ曲を選んでも
-                    // キャッシュ済み曲だけ再生する
-                    queueIndex = index
-                    let hasCached = queue.indices.contains {
-                        musicCache.fileURL(
-                            for: queue[$0].id) != nil
-                    }
-                    guard hasCached else {
-                        showToast(L(
-                            "オフラインではキャッシュ済みの曲だけ再生できます"))
-                        return
-                    }
-                    showToast(L(
-                        "オフラインのためキャッシュ済みの曲を再生します"))
-                    playNext(auto: false)
-                    return
-                }
-                queueIndex = index
-                startCurrent()
+                selectQueueIndex(index)
             },
             onDelete: { removeFromQueue(at: $0) },
             onShuffle: { toggleShuffleReorderingQueue() },
             onRepeat: { repeatMode = (repeatMode + 1) % 3 },
             onClose: { showQueue = false })
+    }
+
+    /// キュー内の曲を選んで再生する（キューシートの
+    /// 行タップと、スペースモードの小惑星帯タップで共通）
+    private func selectQueueIndex(_ index: Int) {
+        // キューから選んだ再生が最新。取得待ちの
+        // シャッフル開始等で後から上書きしない
+        invalidatePendingPlaybackRequest()
+        guard queue.indices.contains(index) else { return }
+        if musicCache.isOffline,
+           musicCache.fileURL(
+               for: queue[index].id) == nil {
+            // オフライン時は未キャッシュ曲を選んでも
+            // キャッシュ済み曲だけ再生する
+            queueIndex = index
+            let hasCached = queue.indices.contains {
+                musicCache.fileURL(
+                    for: queue[$0].id) != nil
+            }
+            guard hasCached else {
+                showToast(L(
+                    "オフラインではキャッシュ済みの曲だけ再生できます"))
+                return
+            }
+            showToast(L(
+                "オフラインのためキャッシュ済みの曲を再生します"))
+            playNext(auto: false)
+            return
+        }
+        queueIndex = index
+        startCurrent()
     }
 
     private func showToast(_ message: String) {
