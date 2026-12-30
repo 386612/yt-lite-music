@@ -9,7 +9,6 @@ import WebKit
 // ここではアプリコンテナ内の実ファイルを走査して内訳を出す。
 
 struct StorageSnapshot {
-    var downloads: Int64 = 0
     /// Musicのプレイリスト曲キャッシュ（Documents/MusicCache）
     var musicCache: Int64 = 0
     var otherDocuments: Int64 = 0
@@ -28,7 +27,7 @@ struct StorageSnapshot {
     var freeBytes: Int64?
 
     var total: Int64 {
-        downloads + musicCache + otherDocuments + caches + webKit
+        musicCache + otherDocuments + caches + webKit
             + otherLibrary + temporary
     }
     /// 内訳表示用にまとめた区分
@@ -119,11 +118,9 @@ enum StorageScanner {
             // 走査し直していて、大きいキャッシュほど多重だった）
             let documents = documentsURL
             let documentSizes = classifiedSizes(of: documents)
-            snapshot.downloads = documentSizes["Downloads"] ?? 0
             snapshot.musicCache = documentSizes["MusicCache"] ?? 0
             snapshot.otherDocuments = documentSizes
-                .filter { $0.key != "Downloads"
-                    && $0.key != "MusicCache" }
+                .filter { $0.key != "MusicCache" }
                 .values.reduce(0, +)
             // Cachesは直後に内訳付きで走査するため、
             // Library側では中へ入らない（二重走査回避）
@@ -333,7 +330,6 @@ enum StorageScanner {
 /// 内訳バーの色（行のドットと対応）
 private enum StoragePalette {
     static let music = Color(red: 0.98, green: 0.18, blue: 0.28)
-    static let downloads = Color(red: 0.04, green: 0.52, blue: 1.0)
     static let cache = Color(red: 1.0, green: 0.62, blue: 0.04)
     static let web = Color(red: 0.69, green: 0.32, blue: 0.87)
     static let other = Color(red: 0.56, green: 0.56, blue: 0.58)
@@ -522,7 +518,6 @@ private func deleteButton(disabled: Bool,
 // MARK: - ストレージ管理画面
 
 struct StorageManagementView: View {
-    @ObservedObject private var downloads = DownloadManager.shared
     @ObservedObject private var musicCache = MusicCacheStore.shared
     @AppStorage(Settings.musicCacheEnabledKey)
     private var musicCacheEnabled = true
@@ -533,9 +528,6 @@ struct StorageManagementView: View {
     /// 計測世代。重なった計測が古い順に終わっても、
     /// 古いスナップショットで新しい表示を上書きしない
     @State private var measureGeneration = 0
-    /// アプリ内データ容量。body評価のたびにUserDefaults全件の
-    /// 直列化で計算し直さず、計測時に1回だけ求める
-    @State private var appDataBytes: Int64 = 0
     @State private var busy = false
     @State private var confirm: ConfirmAction?
     @State private var info: StorageInfo?
@@ -554,7 +546,7 @@ struct StorageManagementView: View {
         var message: String {
             switch self {
             case .allCaches:
-                return L("ダウンロード・Musicキャッシュ・履歴・設定・ログイン情報は消えません。再表示時に取り直すため一時的に遅くなります。")
+                return L("Musicキャッシュ・設定・ログイン情報は消えません。再表示時に取り直すため一時的に遅くなります。")
             case .allMusicCache:
                 return L("キャッシュ済みのプレイリスト曲がすべて消えます。再生すればまた貯まります。")
             }
@@ -571,7 +563,6 @@ struct StorageManagementView: View {
                 }
                 totalSection
                 breakdownSection
-                appDataSection
                 musicCacheSection
                 bulkSection
             }
@@ -662,7 +653,6 @@ struct StorageManagementView: View {
 
     private var barSegments: [(bytes: Int64, color: Color)] {
         [(snapshot?.musicCache ?? 0, StoragePalette.music),
-         (snapshot?.downloads ?? 0, StoragePalette.downloads),
          (snapshot?.cacheTotal ?? 0, StoragePalette.cache),
          (snapshot?.webKit ?? 0, StoragePalette.web),
          (snapshot?.otherTotal ?? 0, StoragePalette.other)]
@@ -699,18 +689,6 @@ struct StorageManagementView: View {
                              subtitle: Lf("%@曲",
                                           "\(musicCache.items.count)"),
                              bytes: snapshot?.musicCache ?? 0,
-                             chevron: true)
-            }
-            .buttonStyle(.plain)
-            storageDivider().padding(.leading, 21)
-            NavigationLink {
-                DownloadsListView()
-            } label: {
-                breakdownRow(color: StoragePalette.downloads,
-                             title: L("ダウンロード"),
-                             subtitle: Lf("%@件",
-                                          "\(downloads.items.count)"),
-                             bytes: snapshot?.downloads ?? 0,
                              chevron: true)
             }
             .buttonStyle(.plain)
@@ -796,29 +774,6 @@ struct StorageManagementView: View {
         return String(format: "%.1f%%", percent)
     }
 
-    // MARK: アプリ内データ（詳細ページへ）
-
-    private var appDataSection: some View {
-        StorageCard {
-            NavigationLink {
-                AppDataDetailView()
-            } label: {
-                HStack(spacing: 12) {
-                    Text(verbatim: L("アプリ内データ"))
-                        .foregroundColor(YTColor.primaryText)
-                    Spacer()
-                    Text(Format.fileSize(appDataBytes))
-                        .foregroundColor(YTColor.secondaryText)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(YTColor.secondaryText.opacity(0.6))
-                }
-                .padding(.vertical, 12)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-    }
 
     // MARK: Musicキャッシュ設定
 
@@ -907,7 +862,7 @@ struct StorageManagementView: View {
                 InfoButton {
                     info = StorageInfo(
                         title: L("キャッシュをすべてクリア"),
-                        message: L("キャッシュフォルダ・Webキャッシュ・一時ファイル・メモリ／フィード／アバター／DeArrowキャッシュが対象。ダウンロード・Musicキャッシュ・履歴・設定・ログイン情報は消えない。"))
+                        message: L("キャッシュフォルダ・Webキャッシュ・一時ファイル・メモリキャッシュが対象。Musicキャッシュ・設定・ログイン情報は消えない。"))
                 }
             }
         }
@@ -919,7 +874,6 @@ struct StorageManagementView: View {
         measureGeneration += 1
         let generation = measureGeneration
         measuring = true
-        appDataBytes = AppDataKind.totalBytes
         let scanned = await StorageScanner.scan()
         guard generation == measureGeneration else { return }
         snapshot = scanned
@@ -959,21 +913,8 @@ struct StorageManagementView: View {
             // メモリ上のキャッシュも対象（表示はしていない）
             ImageCache.shared.clear()
             ResponseCache.shared.clearAll()
-            SponsorBlock.clearCache()
-            FeedCache.clear()
-            AvatarStore.shared.clearAll()
-            DeArrowStore.shared.clearAll()
             URLCache.shared.removeAllCachedResponses()
             AppNetwork.clearURLCache()
-            // 永続記録が消えたか直後に照合する
-            // （遅延永続化が後から書き戻す分と区別するため）
-            let remainingKeys = [
-                "ytlite.dearrow", "ytlite.avatarURLs",
-                "ytlite.videoChannelIDs",
-                "ytlite.videoChannelTitles",
-            ].filter {
-                UserDefaults.standard.object(forKey: $0) != nil
-            }
             Task {
                 await StorageScanner.clearWebCache()
                 let failures = await Task.detached(
@@ -999,11 +940,6 @@ struct StorageManagementView: View {
                         "キャッシュ削除失敗\(failures.count)件"
                             + "（\(failures.prefix(3).joined(separator: ", "))）")
                 }
-                if !remainingKeys.isEmpty {
-                    problems.append(
-                        "アプリ内データ記録が削除後も残存: "
-                            + remainingKeys.joined(separator: ", "))
-                }
                 if !problems.isEmpty {
                     let message = problems
                         .joined(separator: "／")
@@ -1012,118 +948,6 @@ struct StorageManagementView: View {
                 }
             }
         }
-    }
-}
-
-// MARK: - ダウンロード一覧（詳細ページ）
-
-private struct DownloadsListView: View {
-    @ObservedObject private var downloads = DownloadManager.shared
-    @State private var confirmDeleteAll = false
-    @State private var deleteError: String?
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 20) {
-                if let deleteError {
-                    storageErrorBanner(deleteError)
-                }
-                if downloads.items.isEmpty {
-                    Text(verbatim: L("ダウンロードした動画はありません"))
-                        .foregroundColor(YTColor.secondaryText)
-                        .padding(.top, 40)
-                } else {
-                    StorageCard {
-                        ForEach(downloads.items) { item in
-                            if item.id != downloads.items.first?.id {
-                                storageDivider()
-                            }
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title)
-                                        .foregroundColor(YTColor.primaryText)
-                                        .lineLimit(2)
-                                    Text(item.channelTitle)
-                                        .font(.caption)
-                                        .foregroundColor(
-                                            YTColor.secondaryText)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                Text(Format.fileSize(
-                                    downloads.fileSize(for: item)))
-                                    .font(.caption)
-                                    .foregroundColor(YTColor.secondaryText)
-                                deleteButton(disabled: false) {
-                                    downloads.delete(item)
-                                    checkDeleteResult(
-                                        stillPresent: downloads
-                                            .items.contains {
-                                                $0.id == item.id
-                                            })
-                                }
-                            }
-                            .padding(.vertical, 10)
-                        }
-                    }
-                    StorageCard {
-                        Button(L("ダウンロードをすべて削除"),
-                               role: .destructive) {
-                            confirmDeleteAll = true
-                        }
-                        .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 16)
-        }
-        .background(YTColor.background)
-        .tint(YTColor.blue)
-        .navigationTitle(LK("ダウンロード済み"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(YTColor.background, for: .navigationBar)
-        .confirmationDialog(L("ダウンロードをすべて削除しますか？"),
-                            isPresented: $confirmDeleteAll,
-                            titleVisibility: .visible) {
-            Button(L("削除"), role: .destructive) {
-                downloads.deleteAll()
-                checkDeleteResult(
-                    stillPresent: !downloads.items.isEmpty)
-            }
-            Button(L("キャンセル"), role: .cancel) {}
-        } message: {
-            Text(verbatim: L("保存済みの動画ファイルがすべて消えます。"))
-        }
-    }
-
-    /// 削除失敗（lastError）と記録の永続化不整合を
-    /// 画面と診断へ出す。タイトル・IDは含めない
-    private func checkDeleteResult(stillPresent: Bool) {
-        var problems: [String] = []
-        if stillPresent {
-            problems.append(
-                "ダウンロード削除後も"
-                    + "\(downloads.items.count)件残存"
-                    + " lastError="
-                    + (downloads.lastError ?? "なし"))
-        }
-        let persisted = persistedRecordCount(
-            key: "ytlite.downloads")
-        if persisted != downloads.items.count {
-            problems.append(
-                "ダウンロード記録の永続化不整合"
-                    + "（メモリ\(downloads.items.count)件"
-                    + " 保存\(persisted.map(String.init) ?? "読取不可")件）")
-        }
-        guard !problems.isEmpty else {
-            deleteError = nil
-            return
-        }
-        let message = problems.joined(separator: "／")
-        deleteError = message
-        Diag.record(Diag.storage, message)
     }
 }
 
@@ -1271,142 +1095,6 @@ private struct WebDataDetailView: View {
             await measure()
             busy = false
         }
-    }
-}
-
-// MARK: - アプリ内データ詳細
-
-private enum AppDataKind: CaseIterable {
-    case feed, avatar, dearrow, history, search, seenShorts
-
-    var title: String {
-        switch self {
-        case .feed: return L("フィードキャッシュ")
-        case .avatar: return L("アバター解決キャッシュ")
-        case .dearrow: return L("DeArrowキャッシュ")
-        case .history: return L("視聴履歴")
-        case .search: return L("検索履歴")
-        case .seenShorts: return L("視聴済みショート")
-        }
-    }
-
-    var keys: [String] {
-        switch self {
-        case .feed:
-            // アカウント分離後はキーがログイン状態ごとに
-            // 増えるため、接頭辞で全て拾う
-            return UserDefaults.standard
-                .dictionaryRepresentation().keys
-                .filter { $0.hasPrefix("ytlite.feedCache.") }
-        case .avatar:
-            return ["ytlite.avatarURLs",
-                    "ytlite.videoChannelIDs",
-                    "ytlite.videoChannelTitles"]
-        case .dearrow:
-            return ["ytlite.dearrow"]
-        case .history:
-            return ["ytlite.watchHistory", "ytlite.hiddenHistoryIDs"]
-        case .search:
-            return ["ytlite.searchHistory"]
-        case .seenShorts:
-            return ["ytlite.seenShorts"]
-        }
-    }
-
-    var bytes: Int64 { StorageScanner.defaultsBytes(keys: keys) }
-
-    static var totalBytes: Int64 {
-        allCases.reduce(0) { $0 + $1.bytes }
-    }
-
-    func clear() {
-        switch self {
-        case .feed: FeedCache.clear()
-        // 呼び出しはUI操作（メインスレッド）だけ
-        case .avatar:
-            MainActor.assumeIsolated { AvatarStore.shared.clearAll() }
-        case .dearrow:
-            MainActor.assumeIsolated { DeArrowStore.shared.clearAll() }
-        case .history:
-            LocalWatchHistory.clear()
-            Settings.hiddenHistoryIDs = []
-        case .search: Settings.searchHistory = []
-        case .seenShorts: SeenShorts.clear()
-        }
-    }
-}
-
-private struct AppDataDetailView: View {
-    @State private var confirmHistory = false
-    @State private var info: StorageInfo?
-    @State private var deleteError: String?
-    /// 削除後に容量表示を計算し直すためのトリガー
-    @State private var refresh = 0
-
-    var body: some View {
-        StorageDetailPage(title: LK("アプリ内データ")) {
-                if let deleteError {
-                    storageErrorBanner(deleteError)
-                }
-                StorageCard(title: L("アプリ内データ")) {
-                    info = StorageInfo(
-                        title: L("アプリ内データ"),
-                        message: L("設定ファイル内に保存される分で、合計には既に含まれている（二重計上していない）。"))
-                } content: {
-                    ForEach(Array(AppDataKind.allCases.enumerated()),
-                            id: \.offset) { index, kind in
-                        if index > 0 { storageDivider() }
-                        // refreshの変化で再計算させる
-                        StorageSizeRow(
-                            title: kind.title,
-                            bytes: refresh >= 0
-                                ? kind.bytes : 0) {
-                            if kind == .history {
-                                confirmHistory = true
-                            } else {
-                                kind.clear()
-                                checkCleared(kind)
-                                refresh += 1
-                            }
-                        }
-                    }
-                }
-        }
-        .storageInfoSheet($info)
-        .confirmationDialog(L("視聴履歴をクリアしますか？"),
-                            isPresented: $confirmHistory,
-                            titleVisibility: .visible) {
-            Button(L("削除"), role: .destructive) {
-                AppDataKind.history.clear()
-                checkCleared(.history)
-                refresh += 1
-            }
-            Button(L("キャンセル"), role: .cancel) {}
-        } message: {
-            Text(verbatim: L("このアプリで記録した履歴が消えます。サーバー側の履歴は消えません。"))
-        }
-    }
-
-    /// 削除後に記録キーが残っていないか照合する。
-    /// 空配列を書き戻す種類（履歴・検索・視聴済み）は
-    /// キーが残るのが正常なため対象外
-    private func checkCleared(_ kind: AppDataKind) {
-        guard kind == .avatar || kind == .dearrow
-                || kind == .feed else {
-            deleteError = nil
-            return
-        }
-        let remaining = kind.keys.filter {
-            UserDefaults.standard.object(forKey: $0) != nil
-        }
-        guard !remaining.isEmpty else {
-            deleteError = nil
-            return
-        }
-        let message = "アプリ内データ削除後も記録が残存: "
-            + remaining.joined(separator: ", ")
-        deleteError = message
-        Diag.record(Diag.storage, message)
     }
 }
 
