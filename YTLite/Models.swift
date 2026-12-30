@@ -353,6 +353,7 @@ enum Settings {
     /// 公式風タブバーの色・透明度・太さ。値はAppStorageで
     /// 直接監視し、設定画面で変えたらタブバーへ即時反映する。
     /// 初期値は実験設定追加時点の見た目と一致させる
+    static let skipDurationKey = "ytlite.skipDuration"
     static let officialTabDarkTintKey =
         "ytlite.officialTab.darkTint"
     static let officialTabDarkGlossTopKey =

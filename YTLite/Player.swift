@@ -150,6 +150,12 @@ final class PlayerController: ObservableObject {
     /// falseへ落ちるため、再開判定にisPlayingを使うと開始要求が
     /// 失われる（サムネタップで再生が始まらない不具合の真因）。
     private var wantsToPlay = false
+    /// 再生終了（次曲送り・再生バーの状態判定に使う）
+    @Published var ended = false
+    /// 字幕トラック一覧（歌詞の字幕フォールバックで使う）
+    @Published var captionTracks: [InnerTube.CaptionTrackInfo] = []
+    private var captionTask: Task<Void, Never>? = nil
+    private var skipNoticeTask: Task<Void, Never>? = nil
     /// 再生中か（読み込み・stall中含む）。通信量HUDが
     /// バックグラウンドで加算するか判定するために使う。
     /// isPlayingは実rate由来でstall中にfalseへ落ちるため、

@@ -3977,6 +3977,17 @@ extension InnerTubeData {
         return ((channelID, json["author_name"] as? String ?? ""), nil)
     }
 
+    /// チャンネル取得はMWEBゲスト固定（アバター取得用）
+    private func channelBrowse(body: [String: Any],
+                               forceRefresh: Bool = false,
+                               diagName: String = "channel")
+        async throws -> [String: Any] {
+        try await post("browse", body: body,
+                       lightweight: true,
+                       forceRefresh: forceRefresh,
+                       diagName: diagName)
+    }
+
     func channelAvatar(id: String) async -> URL? {
         guard ITParse.isValidChannelID(id) else { return nil }
         // トップ取得は実測5.5MB/2.3sと重い。動画タブ指定で1.4MB/1.3sに抑える
@@ -4718,6 +4729,91 @@ extension InnerTubeData {
 // MARK: - 追加パーサー
 
 extension ITParse {
+
+    /// commentEntityPayload、動画内時刻は
+    /// timedMarkersListSyncEntityのマーカー
+    /// （syncItemId=commentId、videoTimeMs）で対応付ける
+    /// （OpenTubeX getTimedCommentPayloads準拠）。
+    /// マーカー一覧にはコメントの無い歓迎／終了メッセージも
+    /// 混ざるため、対応するpayloadがある分だけ返す。
+    /// markersPresentはマーカーentity自体の有無で、
+    /// 時刻付き0件の動画と形状不一致を区別する
+    static func timedComments(in json: JDict)
+        -> (comments: [CommentItem], markersPresent: Bool) {
+        var payloads: [String: JDict] = [:]
+        var payloadEntityKeys: [String: String] = [:]
+        var surfaces: [JDict] = []
+        var heartStates: [String: Bool] = [:]
+        var markers: [(seconds: Double, id: String)] = []
+        var markersPresent = false
+        walk(json) { d in
+            registerEmojiImageIfPresent(in: d)
+            if let payload = dict(d["commentEntityPayload"]),
+               let id = string(
+                   dict(payload["properties"])?["commentId"]),
+               payloads[id] == nil {
+                payloads[id] = payload
+                if let entityKey = string(d["entityKey"]) {
+                    payloadEntityKeys[id] = entityKey
+                }
+            }
+            if let surface = dict(
+                d["commentSurfaceEntityPayload"]) {
+                surfaces.append(surface)
+            }
+            if let state = dict(
+                d["engagementToolbarStateEntityPayload"]),
+               let heartState = string(state["heartState"]) {
+                let hearted =
+                    heartState == "TOOLBAR_HEART_STATE_HEARTED"
+                if let key = string(state["key"]) {
+                    heartStates[key] = hearted
+                }
+                if let key = string(d["entityKey"]) {
+                    heartStates[key] = hearted
+                }
+            }
+            if let entity = dict(
+                d["timedMarkersListSyncEntity"]) {
+                markersPresent = true
+                let sections = array(
+                    dict(entity["timedListData"])?["sections"])
+                for section in sections {
+                    let items = array(
+                        dict(section)?["timedSyncDataList"])
+                    for raw in items {
+                        guard let item = dict(raw),
+                              let id = string(item["syncItemId"])
+                        else { continue }
+                        let ms = (item["videoTimeMs"]
+                            as? NSNumber)?.doubleValue
+                            ?? Double(string(
+                                item["videoTimeMs"]) ?? "")
+                        guard let ms else { continue }
+                        markers.append((ms / 1000, id))
+                    }
+                }
+            }
+        }
+        var result: [CommentItem] = []
+        var seen = Set<String>()
+        for marker in markers.sorted(
+            by: { $0.seconds < $1.seconds }) {
+            guard seen.insert(marker.id).inserted,
+                  let payload = payloads[marker.id],
+                  var comment = parseCommentEntity(
+                      payload, heartStates: heartStates)
+            else { continue }
+            applySurfaceAttachment(
+                to: &comment, payload: payload,
+                entityKey: payloadEntityKeys[marker.id],
+                surfaces: surfaces)
+            comment.timedSeconds = marker.seconds
+            result.append(comment)
+        }
+        return (result, markersPresent)
+    }
+
 
     /// suggestqueries の JSONP 風応答 window.google.ac.h(["q",[["候補",0],...]])
     static func suggestions(from text: String) -> [String] {
@@ -5627,90 +5723,6 @@ final class ResponseCache {
         tasks.removeAll()
         lock.unlock()
         for task in inFlight { task.cancel() }
-    }
-
-    /// commentEntityPayload、動画内時刻は
-    /// timedMarkersListSyncEntityのマーカー
-    /// （syncItemId=commentId、videoTimeMs）で対応付ける
-    /// （OpenTubeX getTimedCommentPayloads準拠）。
-    /// マーカー一覧にはコメントの無い歓迎／終了メッセージも
-    /// 混ざるため、対応するpayloadがある分だけ返す。
-    /// markersPresentはマーカーentity自体の有無で、
-    /// 時刻付き0件の動画と形状不一致を区別する
-    static func timedComments(in json: JDict)
-        -> (comments: [CommentItem], markersPresent: Bool) {
-        var payloads: [String: JDict] = [:]
-        var payloadEntityKeys: [String: String] = [:]
-        var surfaces: [JDict] = []
-        var heartStates: [String: Bool] = [:]
-        var markers: [(seconds: Double, id: String)] = []
-        var markersPresent = false
-        walk(json) { d in
-            registerEmojiImageIfPresent(in: d)
-            if let payload = dict(d["commentEntityPayload"]),
-               let id = string(
-                   dict(payload["properties"])?["commentId"]),
-               payloads[id] == nil {
-                payloads[id] = payload
-                if let entityKey = string(d["entityKey"]) {
-                    payloadEntityKeys[id] = entityKey
-                }
-            }
-            if let surface = dict(
-                d["commentSurfaceEntityPayload"]) {
-                surfaces.append(surface)
-            }
-            if let state = dict(
-                d["engagementToolbarStateEntityPayload"]),
-               let heartState = string(state["heartState"]) {
-                let hearted =
-                    heartState == "TOOLBAR_HEART_STATE_HEARTED"
-                if let key = string(state["key"]) {
-                    heartStates[key] = hearted
-                }
-                if let key = string(d["entityKey"]) {
-                    heartStates[key] = hearted
-                }
-            }
-            if let entity = dict(
-                d["timedMarkersListSyncEntity"]) {
-                markersPresent = true
-                let sections = array(
-                    dict(entity["timedListData"])?["sections"])
-                for section in sections {
-                    let items = array(
-                        dict(section)?["timedSyncDataList"])
-                    for raw in items {
-                        guard let item = dict(raw),
-                              let id = string(item["syncItemId"])
-                        else { continue }
-                        let ms = (item["videoTimeMs"]
-                            as? NSNumber)?.doubleValue
-                            ?? Double(string(
-                                item["videoTimeMs"]) ?? "")
-                        guard let ms else { continue }
-                        markers.append((ms / 1000, id))
-                    }
-                }
-            }
-        }
-        var result: [CommentItem] = []
-        var seen = Set<String>()
-        for marker in markers.sorted(
-            by: { $0.seconds < $1.seconds }) {
-            guard seen.insert(marker.id).inserted,
-                  let payload = payloads[marker.id],
-                  var comment = parseCommentEntity(
-                      payload, heartStates: heartStates)
-            else { continue }
-            applySurfaceAttachment(
-                to: &comment, payload: payload,
-                entityKey: payloadEntityKeys[marker.id],
-                surfaces: surfaces)
-            comment.timedSeconds = marker.seconds
-            result.append(comment)
-        }
-        return (result, markersPresent)
     }
 
     /// ストレージ管理用
