@@ -635,7 +635,17 @@ struct SpacePlanetShade: View {
                     ],
                     center: UnitPoint(x: 0.32, y: 0.28),
                     startRadius: 0, endRadius: 260))
-            // 大気のリムライト
+            // 大気のリムライト。blurの代わりに太く薄い
+            // 線と細く濃い線の二重描きで柔らかさを出す
+            // （オフスクリーン描画を避ける）
+            Ellipse()
+                .stroke(LinearGradient(
+                    colors: [glowColor.opacity(0.35),
+                             glowColor.opacity(0.10),
+                             Color.white.opacity(0.02)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing),
+                        lineWidth: 4)
             Ellipse()
                 .stroke(LinearGradient(
                     colors: [glowColor.opacity(0.95),
@@ -644,12 +654,43 @@ struct SpacePlanetShade: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing),
                         lineWidth: 2)
-                .blur(radius: 1.2)
             Ellipse()
                 .stroke(Color.white.opacity(0.35),
                         lineWidth: 0.7)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// 惑星の外側グロー。以前は単色円＋大きなblurで
+/// 作っていたが、blurはオフスクリーン描画を伴い、
+/// 浮遊・脈動で動くたび再計算されうる。放射
+/// グラデーションなら通常の塗りだけで同じ柔らかい
+/// にじみになる（惑星の外側だけが見える前提で
+/// 減衰を合わせている）
+struct SpacePlanetGlow: View {
+    var color: Color
+    var opacity: Double
+    /// グロー全体の直径（惑星直径の約2倍で使う）
+    var diameter: CGFloat
+
+    var body: some View {
+        Circle()
+            .fill(RadialGradient(
+                stops: [
+                    .init(color: color.opacity(opacity),
+                          location: 0),
+                    .init(color: color.opacity(opacity * 0.45),
+                          location: 0.42),
+                    .init(color: color.opacity(opacity * 0.14),
+                          location: 0.72),
+                    .init(color: .clear, location: 1),
+                ],
+                center: .center,
+                startRadius: 0,
+                endRadius: diameter / 2))
+            .frame(width: diameter, height: diameter)
+            .allowsHitTesting(false)
     }
 }
 

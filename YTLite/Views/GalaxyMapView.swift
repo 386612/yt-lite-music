@@ -14,6 +14,10 @@ struct GalaxyMapView: View {
     @ObservedObject private var chrome: MusicChromeState
     @ObservedObject private var waveform: MusicWaveformState
     let state: MusicState
+    /// 銀河マップが表示中か。星系表示中も階層には残る
+    /// ため、見えていない間は浮遊アニメーションと
+    /// 脈動を止める（30fpsの再評価を続けない）
+    var isVisible: Bool
     /// 星系（0=ホーム 1=探す 2=ライブラリ）へワープする
     let onSelectSystem: (Int) -> Void
     /// 設定シートを開く
@@ -25,6 +29,7 @@ struct GalaxyMapView: View {
     private var reduceMotion
 
     init(session: PlaybackSession, state: MusicState,
+         isVisible: Bool,
          onSelectSystem: @escaping (Int) -> Void,
          onOpenSettings: @escaping () -> Void,
          onOpenNowPlaying: @escaping () -> Void) {
@@ -35,6 +40,7 @@ struct GalaxyMapView: View {
         _waveform = ObservedObject(
             wrappedValue: state.waveform)
         self.state = state
+        self.isVisible = isVisible
         self.onSelectSystem = onSelectSystem
         self.onOpenSettings = onOpenSettings
         self.onOpenNowPlaying = onOpenNowPlaying
@@ -172,13 +178,11 @@ struct GalaxyMapView: View {
                 }
             } label: {
                 ZStack {
-                    // 外側グロー
-                    Circle()
-                        .fill(glowColor.opacity(0.38))
-                        .frame(width: diameter,
-                               height: diameter)
-                        .blur(radius: 46)
-                        .scaleEffect(1.22)
+                    // 外側グロー（blurなしの放射
+                    // グラデーション）
+                    SpacePlanetGlow(
+                        color: glowColor, opacity: 0.42,
+                        diameter: diameter * 2.1)
                     // 土星風の輪（惑星の後ろ半分だけ
                     // 見えるよう、惑星より先に描く）
                     Ellipse()
@@ -209,7 +213,9 @@ struct GalaxyMapView: View {
             .modifier(SpacePlanetPulseModifier(
                 enabled: track != nil
                     && player.isPlaybackActive
-                    && !reduceMotion))
+                    && !reduceMotion
+                    && isVisible
+                    && !state.sheetCovering))
             .accessibilityLabel(
                 track.map { "\($0.title)、\(L("再生画面を開く"))" }
                     ?? L("ホーム"))
@@ -304,7 +310,9 @@ struct GalaxyMapView: View {
                               scale: CGFloat) -> some View {
         TimelineView(
             .animation(minimumInterval: 1.0 / 30.0,
-                       paused: reduceMotion)
+                       paused: reduceMotion
+                           || !isVisible
+                           || state.sheetCovering)
         ) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             ZStack {
@@ -365,12 +373,9 @@ struct GalaxyMapView: View {
         return Button(action: action) {
             VStack(spacing: 7) {
                 ZStack {
-                    Circle()
-                        .fill(dark.opacity(0.42))
-                        .frame(width: diameter,
-                               height: diameter)
-                        .blur(radius: 24)
-                        .scaleEffect(1.25)
+                    SpacePlanetGlow(
+                        color: dark, opacity: 0.46,
+                        diameter: diameter * 2.0)
                     if ring {
                         Ellipse()
                             .stroke(LinearGradient(
@@ -386,12 +391,19 @@ struct GalaxyMapView: View {
                                    height: diameter * 0.42)
                             .rotationEffect(.degrees(-16))
                     }
-                    GalaxyProceduralPlanet(
-                        light: light, dark: dark,
-                        diameter: diameter)
-                    SpacePlanetShade(glowColor: light)
-                        .frame(width: diameter,
-                               height: diameter)
+                    // 惑星本体は静止画なので一度だけ
+                    // ラスタライズし、浮遊はレイヤーの
+                    // 移動だけで済ませる（斑点のblurを
+                    // 毎フレーム再計算しない）
+                    ZStack {
+                        GalaxyProceduralPlanet(
+                            light: light, dark: dark,
+                            diameter: diameter)
+                        SpacePlanetShade(glowColor: light)
+                    }
+                    .frame(width: diameter,
+                           height: diameter)
+                    .drawingGroup()
                 }
                 .frame(width: diameter * 1.62,
                        height: diameter * 1.16)

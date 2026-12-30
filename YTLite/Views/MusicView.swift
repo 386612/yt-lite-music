@@ -4772,13 +4772,11 @@ private struct MusicViewContent: View {
                     }
                 }
                 .background {
-                    // 惑星のグロー
+                    // 惑星のグロー（blurなし）
                     if let track {
-                        Circle()
-                            .fill(waveformColor(track)
-                                .opacity(0.40))
-                            .blur(radius: 22)
-                            .scaleEffect(1.25)
+                        SpacePlanetGlow(
+                            color: waveformColor(track),
+                            opacity: 0.44, diameter: 116)
                     }
                 }
                 .background {
@@ -5604,11 +5602,13 @@ private struct MusicViewContent: View {
         }
         .background {
             if spaceMode {
-                Circle()
-                    .fill(waveformColor(track)
-                        .opacity(0.32 * progress))
-                    .blur(radius: 42)
-                    .scaleEffect(1.18)
+                // 惑星のグロー（blurなし。枠の約1.9倍に
+                // 広げて放射グラデーションで減衰させる）
+                SpacePlanetGlow(
+                    color: waveformColor(track),
+                    opacity: 0.36 * progress,
+                    diameter: max(clipWidth, clipHeight)
+                        * 1.9)
             }
         }
         // タッチ判定は縮小前の枠で定義し、scaleEffectで
@@ -5619,7 +5619,8 @@ private struct MusicViewContent: View {
         .scaleEffect(scale * pauseScale)
         .modifier(SpacePlanetPulseModifier(
             enabled: spaceMode && progress > 0.9
-                && !showLyrics && !showMusicComments))
+                && !showLyrics && !showMusicComments
+                && !state.sheetCovering))
         .animation(.spring(response: 0.42,
                            dampingFraction: 0.9),
                    value: artworkPaused)

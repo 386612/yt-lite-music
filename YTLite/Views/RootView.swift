@@ -333,6 +333,7 @@ struct RootView: View {
                 }
                 GalaxyMapView(
                     session: session, state: musicState,
+                    isVisible: spaceScreen == .map,
                     onSelectSystem: { selectSystem($0) },
                     onOpenSettings: { openSettings() },
                     onOpenNowPlaying: {
