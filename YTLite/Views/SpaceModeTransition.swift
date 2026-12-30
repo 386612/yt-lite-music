@@ -77,7 +77,7 @@ struct SpaceModeTransitionOverlay: View {
             if !reduceMotion {
                 // 星雲の開花（ON）／収束（OFF）
                 nebulaBloom(progress: p)
-                // 星条＋フラッシュ＋リングは銀河マップの
+                // 星条＋フラッシュ＋リングは太陽系の
                 // ワープ部品を流用。OFFは進行度を逆に渡し、
                 // 星が中心へ吸い込まれる向きにする
                 GalaxyWarpOverlay(progress: target
@@ -257,7 +257,7 @@ struct SpaceModeTransitionOverlay: View {
                 }
             }
             Text(verbatim: target
-                 ? L("銀河マップへ")
+                 ? L("太陽系へ")
                  : L("スペースモード"))
                 .font(.system(size: 13, weight: .semibold))
                 .tracking(4)

@@ -41,7 +41,7 @@ final class MusicNavigationState: ObservableObject {
     @Published var removingPlaylistTrackKeys: Set<String> = []
     @Published var isLoadingList: Bool = false
     @Published var libraryLoadRequest: Int = 0
-    /// スペースモードで銀河マップを表示中か。
+    /// スペースモードで自由航行中か（パネル非表示）。
     /// 背景描画の可否判定と再生バーの出し分けに使う
     /// （通常モードでは常にfalseのまま）
     @Published var galaxyMapVisible: Bool =
@@ -1613,11 +1613,11 @@ private struct MusicViewContent: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if spaceMode {
-                // 銀河マップ型ではロゴ／検索／歯車の
+                // 太陽系型ではロゴ／検索／歯車の
                 // ヘッダーを出さず、Root側の
-                // 「銀河マップへ」導線に譲る。
-                // 高さだけ従来通り確保する
-                Color.clear.frame(height: 44)
+                // 浮遊パネルとHUDに譲る。
+                // パネル上端の余白だけ確保する
+                Color.clear.frame(height: 12)
             } else {
                 VStack(spacing: 0) {
                     header
@@ -1772,7 +1772,7 @@ private struct MusicViewContent: View {
                          : smoothStep(nowPlayingProgress / 0.9))
             if currentTrack != nil {
                 if spaceMode {
-                    // 銀河マップ型では再生バーを出さず、
+                    // 太陽系型では再生バーを出さず、
                     // 右下に浮遊ミニ惑星を置く。マップ
                     // 表示中は中心惑星と重なるため枠だけ
                     // 残して見た目と判定を消す
@@ -2363,7 +2363,7 @@ private struct MusicViewContent: View {
     /// それ以外（通常Liquid Glass・旧iOS）はシステム
     /// タブバーで、Music表示中はボタンだけが切り替わる
     private var useFloatingTabBar: Bool {
-        // 銀河マップ型ではタブバーが無いため、
+        // 太陽系型ではタブバーが無いため、
         // コンテンツを画面下端まで伸ばす側に倒す
         if spaceMode { return true }
         #if compiler(>=6.2)
@@ -2380,7 +2380,7 @@ private struct MusicViewContent: View {
     /// システム型は浮遊カプセル／従来型とも上端まで
     /// おおよそ44〜49ptのため、隙間を見て44ptとする
     private var tabBarFootprint: CGFloat {
-        // 銀河マップ型ではタブバー自体が無い
+        // 太陽系型ではタブバー自体が無い
         if spaceMode { return 0 }
         if useFloatingTabBar { return 44 }
         #if compiler(>=6.2)
@@ -5586,7 +5586,7 @@ private struct MusicViewContent: View {
         // 二重防御
         var expandedOpacity = hidesArtworkLayer
             ? min(max((1 - progress) / 0.4, 0), 1) : 1
-        // 銀河マップ表示中は中心惑星が実物なので、
+        // 自由航行中は中心の太陽が実物なので、
         // ミニ位置のオーバーレイは隠す。展開が始まったら
         // ワープのフラッシュに紛れて現れる
         if spaceMode, state.nav.galaxyMapVisible,
