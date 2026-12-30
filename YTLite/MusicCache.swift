@@ -1901,7 +1901,7 @@ final class MusicCacheStore: ObservableObject {
                 if data == nil {
                     // 試行済みとしてセッション内固定されるため、
                     // 失敗した事実を診断に残す
-                    Diag.record(Diag.dearrow,
+                    Diag.record(Diag.artwork,
                         "アートワーク補完失敗 quality=\(quality)"
                             + "（試行済み固定）")
                 }
@@ -1919,7 +1919,7 @@ final class MusicCacheStore: ObservableObject {
                 guard (try? data.write(to: artworkURL,
                                        options: .atomic)) != nil
                 else {
-                    Diag.record(Diag.dearrow,
+                    Diag.record(Diag.artwork,
                         "アートワーク保存失敗 quality=\(quality)"
                             + "（試行済み固定）")
                     continue

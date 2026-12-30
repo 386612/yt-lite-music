@@ -21,30 +21,16 @@ import WidgetKit
 /// embedded.mobileprovision）から実際のIDを読む
 /// （宣言したIDそのままだと共有コンテナが一致しない）。
 
-/// ビルド種別。通常版（YTLite、386612/yt-lite）と
-/// Music専用版（YTLiteMusic、このリポジトリ）は
-/// 別々に編集・ビルドする。Music専用版はコンパイル
-/// 条件MUSIC_ONLY付きで、bundle ID・App Group・
-/// URLスキーム・配布リリースを通常版と分けて
-/// 共存・非干渉にする。共通コードをcherry-pickで
-/// 持ち込む時にこの切替が効く
+/// Music専用版の識別子。通常版（386612/yt-lite）と
+/// 共存・非干渉にするため、bundle ID・App Group・
+/// URLスキーム・配布リリースを分けている
 enum AppVariant {
-    #if MUSIC_ONLY
-    static let isMusicOnly = true
-    #else
-    static let isMusicOnly = false
-    #endif
-
     /// ウィジェットタップ等のURLスキーム
-    static let urlScheme =
-        isMusicOnly ? "ytlitemusic" : "ytlite"
+    static let urlScheme = "ytlitemusic"
     /// entitlementsに宣言するApp Group ID
-    static let appGroupID = isMusicOnly
-        ? "group.com.386612.ytlite.music"
-        : "group.com.386612.ytlite"
+    static let appGroupID = "group.com.386612.ytlite.music"
     /// 配布用固定リリースのタグ（更新確認もここを見る）
-    static let releaseTag = isMusicOnly
-        ? "ytlite-music-latest" : "ytlite-latest"
+    static let releaseTag = "ytlite-music-latest"
 }
 
 /// ウィジェットへ出す再生状態のスナップショット

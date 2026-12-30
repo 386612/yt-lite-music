@@ -12,7 +12,6 @@ import UIKit
 /// 呼び出し側でも含めないこと。
 enum Diag {
     // 既存項目
-    static let home = "home"
     static let playback = "playback"
     static let account = "account"
     static let playlist = "playlist"
@@ -23,7 +22,6 @@ enum Diag {
     static let musicCache = "musicCache"
     // 追加項目（無言失敗の切り分け用）
     static let resolve = "resolve"
-    static let download = "download"
     static let token = "token"
     static let history = "history"
     static let auth = "auth"
@@ -31,13 +29,9 @@ enum Diag {
     static let write = "write"
     static let stall = "stall"
     static let background = "background"
-    static let pip = "pip"
-    static let liveChat = "liveChat"
     static let lyrics = "lyrics"
     static let subtitle = "subtitle"
-    static let sponsor = "sponsor"
-    static let dearrow = "dearrow"
-    static let shorts = "shorts"
+    static let artwork = "artwork"
     static let shortcut = "shortcut"
     static let storage = "storage"
 
@@ -45,7 +39,6 @@ enum Diag {
     static let entries: [(key: String, label: String)] = [
         (auth, "認証"),
         (token, "抑制"),
-        (home, "ホーム"),
         (data, "データ"),
         (account, "アカウント"),
         (playlist, "プレイリスト"),
@@ -53,21 +46,16 @@ enum Diag {
         (musicTracks, "曲一覧"),
         (playback, "再生"),
         (background, "BG再生"),
-        (pip, "PiP"),
         (resolve, "解決"),
         (musicStream, "Music候補"),
         (musicFormats, "Music形式"),
         (stall, "stall"),
         (musicCache, "Musicキャッシュ"),
-        (download, "DL"),
         (history, "履歴"),
         (write, "書込"),
-        (liveChat, "チャット"),
         (lyrics, "歌詞"),
         (subtitle, "字幕"),
-        (sponsor, "Sponsor"),
-        (dearrow, "DeArrow"),
-        (shorts, "ショート"),
+        (artwork, "画像"),
         (shortcut, "ショートカット"),
         (storage, "ストレージ"),
     ]
