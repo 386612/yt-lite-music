@@ -1772,6 +1772,10 @@ private struct MusicViewContent: View {
     /// chromeBodyの土台（型推論タイムアウト回避のため分割）。
     /// 適用順は従来通り：土台→シート→変化監視
     private var chromeMain: some View {
+        chromeMainAnimations(chromeMainBase)
+    }
+
+    private var chromeMainBase: some View {
         GeometryReader { geo in
             chromeStack(geo)
         }
@@ -1814,6 +1818,11 @@ private struct MusicViewContent: View {
                    value: showMusicComments)
         .animation(.easeInOut(duration: 0.3),
                    value: waveformStyle)
+    }
+
+    private func chromeMainAnimations<Content: View>(
+        _ content: Content) -> some View {
+        content
         .animation(.easeInOut(duration: 0.3),
                    value: artworkPosition)
         .animation(.easeInOut(duration: 0.2), value: toast)
@@ -2104,6 +2113,14 @@ private struct MusicViewContent: View {
 
     private func chromeChangeModifiersA<Content: View>(
         _ content: Content) -> some View {
+        chromeChangeModifiersA4(
+            chromeChangeModifiersA3(
+                chromeChangeModifiersA2(
+                    chromeChangeModifiersA1(content))))
+    }
+
+    private func chromeChangeModifiersA1<Content: View>(
+        _ content: Content) -> some View {
         content
         .onChange(of: isPresented) { _, presented in
             updateWaveformAnalyzer()
@@ -2132,6 +2149,11 @@ private struct MusicViewContent: View {
                 Task { await loadLibrary() }
             }
         }
+    }
+
+    private func chromeChangeModifiersA2<Content: View>(
+        _ content: Content) -> some View {
+        content
         .onChange(of: libraryLoadRequest) { _, _ in
             Task { await loadLibrary() }
         }
@@ -2183,6 +2205,11 @@ private struct MusicViewContent: View {
             }
             updateWaveformAnalyzer()
         }
+    }
+
+    private func chromeChangeModifiersA3<Content: View>(
+        _ content: Content) -> some View {
+        content
         .onChange(of: state.queueState.spacePlayRequest) {
             _, request in
             // おすすめ曲の彗星・曲の星タップ。曲行タップと
@@ -2215,6 +2242,11 @@ private struct MusicViewContent: View {
                 scheduleSuggestions(for: request.query)
             }
         }
+    }
+
+    private func chromeChangeModifiersA4<Content: View>(
+        _ content: Content) -> some View {
+        content
         .onChange(of: state.queueState.spaceControlRequest) {
             _, request in
             guard let request else { return }
@@ -2272,6 +2304,12 @@ private struct MusicViewContent: View {
 
     private func chromeChangeModifiersB<Content: View>(
         _ content: Content) -> some View {
+        chromeChangeModifiersB2(
+            chromeChangeModifiersB1(content))
+    }
+
+    private func chromeChangeModifiersB1<Content: View>(
+        _ content: Content) -> some View {
         content
         .onChange(of: showLyrics) { _, _ in
             updateWaveformAnalyzer()
@@ -2288,6 +2326,11 @@ private struct MusicViewContent: View {
                 }
             }
         }
+    }
+
+    private func chromeChangeModifiersB2<Content: View>(
+        _ content: Content) -> some View {
+        content
         .onChange(of: waveformAnalyzing) { _, _ in
             updateWaveformAnalyzer()
         }
@@ -2344,6 +2387,12 @@ private struct MusicViewContent: View {
 
     private func chromeChangeModifiersC<Content: View>(
         _ content: Content) -> some View {
+        chromeChangeModifiersC2(
+            chromeChangeModifiersC1(content))
+    }
+
+    private func chromeChangeModifiersC1<Content: View>(
+        _ content: Content) -> some View {
         content
         .onAppear {
             startCrossfadeMonitorIfNeeded()
@@ -2381,6 +2430,11 @@ private struct MusicViewContent: View {
         .onChange(of: shortcutCenter.counter) { _, _ in
             handleShortcutCommand()
         }
+    }
+
+    private func chromeChangeModifiersC2<Content: View>(
+        _ content: Content) -> some View {
+        content
         .onChange(of: musicCrossfade) { _, enabled in
             if enabled {
                 startCrossfadeMonitorIfNeeded()

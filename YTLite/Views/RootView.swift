@@ -365,6 +365,12 @@ struct RootView: View {
     }
 
     var body: some View {
+        rootChangeModifiersB2(
+            rootChangeModifiersB1(
+                rootChangeModifiersA(rootStack)))
+    }
+
+    private var rootStack: some View {
         ZStack(alignment: .bottomTrailing) {
             // Musicの背景は各タブと再生画面側が持つ。
             // TabViewの背面に1枚置く形は、TabView自体の
@@ -481,6 +487,11 @@ struct RootView: View {
         .preferredColorScheme(spaceMode ? .dark : nil)
         .environmentObject(session)
         .environment(\.playbackSessionRef, session)
+    }
+
+    private func rootChangeModifiersA<Content: View>(
+        _ content: Content) -> some View {
+        content
         .onAppear {
             // ショートカットの再生／一時停止が直接触れるよう登録
             shortcutCenter.session = session
@@ -517,6 +528,11 @@ struct RootView: View {
             }
             syncGalaxyMapVisible()
         }
+    }
+
+    private func rootChangeModifiersB1<Content: View>(
+        _ content: Content) -> some View {
+        content
         .onChange(of: spaceSwitchCenter.pendingTarget) {
             _, target in
             guard let target else { return }
@@ -532,6 +548,11 @@ struct RootView: View {
                 session.requestMusicNowPlaying()
             }
         }
+    }
+
+    private func rootChangeModifiersB2<Content: View>(
+        _ content: Content) -> some View {
+        content
         .onChange(of: scenePhase) { _, phase in
             AppVisibility.setActive(phase == .active)
             guard phase == .background else { return }

@@ -365,6 +365,11 @@ struct SolarSystemView: View {
     // MARK: - 本体
 
     var body: some View {
+        bodyChangeModifiersB(
+            bodyChangeModifiersA(solarScene))
+    }
+
+    private var solarScene: some View {
         GeometryReader { geo in
             TimelineView(
                 .animation(minimumInterval: 1.0 / 30.0,
@@ -403,6 +408,11 @@ struct SolarSystemView: View {
         }
         .foregroundColor(.white)
         .environment(\.colorScheme, .dark)
+    }
+
+    private func bodyChangeModifiersA<Content: View>(
+        _ content: Content) -> some View {
+        content
         .onChange(of: simPaused) { _, paused in
             // 止めている間の時間を公転に持ち込まない
             if paused {
@@ -425,6 +435,11 @@ struct SolarSystemView: View {
                 fly(to: "sun")
             }
         }
+    }
+
+    private func bodyChangeModifiersB<Content: View>(
+        _ content: Content) -> some View {
+        content
         .onChange(of: track?.id) { _, newID in
             if focusedID == "sun", let newID {
                 queueState.spaceLyricsRequest =
