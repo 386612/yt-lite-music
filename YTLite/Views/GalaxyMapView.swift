@@ -382,7 +382,9 @@ struct GalaxyMapView: View {
                             ForEach(
                                 [(1.62, 0.34, 1.6),
                                  (1.50, 0.55, 2.2),
-                                 (1.36, 0.28, 1.4)],
+                                 (1.36, 0.28, 1.4)]
+                                    as [(CGFloat, Double,
+                                         CGFloat)],
                                 id: \.0) { ringSpec in
                                 Ellipse()
                                     .stroke(LinearGradient(
@@ -503,7 +505,8 @@ struct GalaxyProceduralPlanet: View {
                 ForEach(
                     [(-0.34, 0.10, 0.16), (-0.20, 0.07, 0.10),
                      (-0.08, 0.12, 0.20), (0.05, 0.06, 0.08),
-                     (0.16, 0.11, 0.18), (0.30, 0.08, 0.12)],
+                     (0.16, 0.11, 0.18), (0.30, 0.08, 0.12)]
+                        as [(CGFloat, CGFloat, Double)],
                     id: \.0) { band in
                     Ellipse()
                         .fill(Color.black.opacity(band.2))
@@ -528,7 +531,8 @@ struct GalaxyProceduralPlanet: View {
                 ForEach(
                     [(-0.20, -0.14, 0.20), (0.16, -0.26, 0.13),
                      (0.24, 0.10, 0.17), (-0.08, 0.22, 0.12),
-                     (-0.30, 0.16, 0.09), (0.02, -0.02, 0.08)],
+                     (-0.30, 0.16, 0.09), (0.02, -0.02, 0.08)]
+                        as [(CGFloat, CGFloat, CGFloat)],
                     id: \.0) { crater in
                     ZStack {
                         Circle()
@@ -563,7 +567,8 @@ struct GalaxyProceduralPlanet: View {
             ZStack {
                 ForEach(
                     [(-0.22, 0.09, 0.10), (0.02, 0.07, 0.07),
-                     (0.24, 0.10, 0.12)],
+                     (0.24, 0.10, 0.12)]
+                        as [(CGFloat, CGFloat, Double)],
                     id: \.0) { band in
                     Ellipse()
                         .fill(Color.white.opacity(band.2))
@@ -650,11 +655,9 @@ struct GalaxyWarpOverlay: View {
                         path.addLine(to: CGPoint(
                             x: c.x + dx * head,
                             y: c.y + dy * head))
-                        let tint: Color = index % 5 == 0
-                            ? Color(red: 1.0, green: 0.72,
-                                    blue: 0.86)
-                            : index % 3 == 0
-                            ? Color(red: 0.68, green: 0.80,
+                        // 星条は白〜青白のみ（実写寄り）
+                        let tint: Color = index % 3 == 0
+                            ? Color(red: 0.78, green: 0.86,
                                     blue: 1.0)
                             : .white
                         context.stroke(
@@ -671,9 +674,9 @@ struct GalaxyWarpOverlay: View {
                         colors: [
                             Color.white.opacity(
                                 0.95 * intensity),
-                            Color(red: 0.55, green: 0.65,
+                            Color(red: 0.65, green: 0.74,
                                   blue: 1.0)
-                                .opacity(0.45 * intensity),
+                                .opacity(0.38 * intensity),
                             .clear,
                         ],
                         center: .center,

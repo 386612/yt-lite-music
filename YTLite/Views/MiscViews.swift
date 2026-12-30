@@ -2278,12 +2278,12 @@ struct SettingsSheetView: View {
                         Circle()
                             .fill(RadialGradient(
                                 colors: [
-                                    Color(red: 1.0, green: 0.88,
-                                          blue: 0.66),
-                                    Color(red: 1.0, green: 0.48,
-                                          blue: 0.35),
-                                    Color(red: 0.55, green: 0.20,
-                                          blue: 0.70),
+                                    Color(red: 0.82, green: 0.90,
+                                          blue: 0.96),
+                                    Color(red: 0.30, green: 0.54,
+                                          blue: 0.82),
+                                    Color(red: 0.08, green: 0.20,
+                                          blue: 0.48),
                                 ],
                                 center: UnitPoint(x: 0.32,
                                                   y: 0.30),
@@ -2291,15 +2291,15 @@ struct SettingsSheetView: View {
                             .frame(width: 26, height: 26)
                         Ellipse()
                             .stroke(Color.white.opacity(
-                                spaceMode ? 0.9 : 0.4),
-                                    lineWidth: 1.6)
+                                spaceMode ? 0.55 : 0.3),
+                                    lineWidth: 1.1)
                             .frame(width: 37, height: 11)
                             .rotationEffect(.degrees(-16))
                     }
                     .scaleEffect(spaceMode ? 1.12 : 0.92)
                     .shadow(color: spaceMode
-                            ? Color(red: 0.85, green: 0.40,
-                                    blue: 0.95).opacity(0.8)
+                            ? Color(red: 0.35, green: 0.55,
+                                    blue: 0.95).opacity(0.5)
                             : .clear,
                             radius: 9)
                     .animation(.spring(response: 0.42,
@@ -2327,10 +2327,10 @@ struct SettingsSheetView: View {
                         if spaceMode {
                             LinearGradient(
                                 colors: [
-                                    Color(red: 0.10, green: 0.08,
-                                          blue: 0.32),
-                                    Color(red: 0.28, green: 0.10,
-                                          blue: 0.42),
+                                    Color(red: 0.03, green: 0.05,
+                                          blue: 0.16),
+                                    Color(red: 0.05, green: 0.14,
+                                          blue: 0.24),
                                 ],
                                 startPoint: .leading,
                                 endPoint: .trailing)

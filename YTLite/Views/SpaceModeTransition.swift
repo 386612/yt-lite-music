@@ -92,8 +92,8 @@ struct SpaceModeTransitionOverlay: View {
             RadialGradient(
                 colors: [
                     Color.white.opacity(0.95 * flash),
-                    Color(red: 0.62, green: 0.74, blue: 1.0)
-                        .opacity(0.55 * flash),
+                    Color(red: 0.70, green: 0.80, blue: 1.0)
+                        .opacity(0.45 * flash),
                     .clear,
                 ],
                 center: .center,
@@ -111,12 +111,14 @@ struct SpaceModeTransitionOverlay: View {
         let fade = target
             ? bloom * (1 - ramp(p, 0.80, 1))
             : bloom
+        // 実在の星雲色（水素の赤・酸素の青緑・
+        // 反射星雲の青）で、発光も控えめに
         let colors: [(Color, CGFloat, CGFloat)] = [
-            (Color(red: 1.0, green: 0.36, blue: 0.55),
+            (Color(red: 0.72, green: 0.25, blue: 0.20),
              -90, -120),
-            (Color(red: 0.45, green: 0.34, blue: 1.0),
+            (Color(red: 0.15, green: 0.50, blue: 0.52),
              110, -40),
-            (Color(red: 0.16, green: 0.62, blue: 1.0),
+            (Color(red: 0.20, green: 0.38, blue: 0.80),
              0, 130),
         ]
         return ZStack {
@@ -125,8 +127,8 @@ struct SpaceModeTransitionOverlay: View {
                 Circle()
                     .fill(RadialGradient(
                         colors: [
-                            item.0.opacity(0.50 * fade),
-                            item.0.opacity(0.16 * fade),
+                            item.0.opacity(0.34 * fade),
+                            item.0.opacity(0.11 * fade),
                             .clear,
                         ],
                         center: .center,
@@ -148,34 +150,66 @@ struct SpaceModeTransitionOverlay: View {
             : 1 - ramp(p, 0.05, 0.55)
         let burst = target ? ramp(p, 0.72, 0.92) : 0
         return ZStack {
+            // 地球型惑星（青い海・白い雲・夜側は暗く）
             Circle()
                 .fill(RadialGradient(
                     colors: [
-                        Color(red: 1.0, green: 0.85, blue: 0.62),
-                        Color(red: 1.0, green: 0.48, blue: 0.35),
-                        Color(red: 0.72, green: 0.23, blue: 0.55),
-                        Color(red: 0.16, green: 0.10, blue: 0.43),
+                        Color(red: 0.78, green: 0.87, blue: 0.95),
+                        Color(red: 0.28, green: 0.52, blue: 0.80),
+                        Color(red: 0.10, green: 0.26, blue: 0.55),
+                        Color(red: 0.03, green: 0.06, blue: 0.18),
                     ],
                     center: UnitPoint(x: 0.32, y: 0.30),
                     startRadius: 4, endRadius: 105))
                 .frame(width: 168, height: 168)
-                .shadow(color: Color(red: 1.0, green: 0.43,
-                                     blue: 0.55)
-                            .opacity(0.75),
-                        radius: 42)
-            // 土星風リング
+                .overlay {
+                    // 雲の帯
+                    ZStack {
+                        Ellipse()
+                            .fill(Color.white.opacity(0.35))
+                            .frame(width: 120, height: 26)
+                            .offset(x: -14, y: -34)
+                            .blur(radius: 7)
+                        Ellipse()
+                            .fill(Color.white.opacity(0.28))
+                            .frame(width: 140, height: 30)
+                            .offset(x: 10, y: 18)
+                            .blur(radius: 8)
+                    }
+                    .frame(width: 168, height: 168)
+                    .clipShape(Circle())
+                }
+                .shadow(color: Color(red: 0.35, green: 0.55,
+                                     blue: 0.95)
+                            .opacity(0.45),
+                        radius: 36)
+            // 薄い環（氷の粒の円盤らしく細く2本）
             Ellipse()
                 .stroke(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(0.05),
-                            Color.white.opacity(0.75),
-                            Color.white.opacity(0.05),
+                            Color.clear,
+                            Color(red: 0.88, green: 0.86,
+                                  blue: 0.80).opacity(0.55),
+                            Color.clear,
                         ],
                         startPoint: .leading,
                         endPoint: .trailing),
-                    lineWidth: 5)
-                .frame(width: 252, height: 64)
+                    lineWidth: 2.4)
+                .frame(width: 256, height: 66)
+                .rotationEffect(.degrees(-14))
+            Ellipse()
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            Color.clear,
+                            Color.white.opacity(0.30),
+                            Color.clear,
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing),
+                    lineWidth: 1.2)
+                .frame(width: 236, height: 60)
                 .rotationEffect(.degrees(-14))
         }
         .scaleEffect((0.55 + 0.45 * rise)
@@ -255,10 +289,10 @@ struct SpaceModeToggleStyle: ToggleStyle {
                     .fill(configuration.isOn
                           ? LinearGradient(
                               colors: [
-                                  Color(red: 0.30, green: 0.20,
-                                        blue: 0.85),
-                                  Color(red: 0.85, green: 0.25,
-                                        blue: 0.60),
+                                  Color(red: 0.08, green: 0.16,
+                                        blue: 0.42),
+                                  Color(red: 0.10, green: 0.42,
+                                        blue: 0.52),
                               ],
                               startPoint: .leading,
                               endPoint: .trailing)
@@ -288,8 +322,8 @@ struct SpaceModeToggleStyle: ToggleStyle {
                         }
                     }
                     .shadow(color: configuration.isOn
-                            ? Color(red: 0.75, green: 0.35,
-                                    blue: 0.95).opacity(0.65)
+                            ? Color(red: 0.35, green: 0.55,
+                                    blue: 0.95).opacity(0.45)
                             : .clear,
                             radius: 9)
                 // つまみ＝惑星
@@ -298,12 +332,12 @@ struct SpaceModeToggleStyle: ToggleStyle {
                         .fill(RadialGradient(
                             colors: configuration.isOn
                                 ? [
-                                    Color(red: 1.0, green: 0.88,
-                                          blue: 0.66),
-                                    Color(red: 1.0, green: 0.48,
-                                          blue: 0.35),
-                                    Color(red: 0.55, green: 0.20,
-                                          blue: 0.70),
+                                    Color(red: 0.82, green: 0.90,
+                                          blue: 0.96),
+                                    Color(red: 0.30, green: 0.54,
+                                          blue: 0.82),
+                                    Color(red: 0.08, green: 0.20,
+                                          blue: 0.48),
                                 ]
                                 : [
                                     Color.white,
@@ -317,8 +351,8 @@ struct SpaceModeToggleStyle: ToggleStyle {
                         .frame(width: 27, height: 27)
                     Ellipse()
                         .stroke(Color.white.opacity(
-                            configuration.isOn ? 0.85 : 0.35),
-                                lineWidth: 1.6)
+                            configuration.isOn ? 0.55 : 0.30),
+                                lineWidth: 1.1)
                         .frame(width: 38, height: 11)
                         .rotationEffect(.degrees(-16))
                 }
