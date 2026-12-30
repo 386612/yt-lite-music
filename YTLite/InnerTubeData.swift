@@ -366,7 +366,96 @@ struct InnerTubeData {
 
 
 
-    // MARK: - チャンネル
+    /// 時刻順コメントを自作トークンで取る。
+    /// サーバーの並び替えメニューに「時刻に合わせて」は
+    /// 返らない（実機診断で人気順／新しい順のみ・
+    /// chipCloudも無しを確認）が、モバイルアプリ向けの
+    /// 並び順2自体は生きているため、continuationを
+    /// protobufで構築しAndroid名義で送る
+    /// （OpenTubeX getCommentsContinuation準拠）。
+    /// 応答は通常のコメント一覧ではなく
+    /// frameworkUpdatesのentity群＋時刻マーカーで、
+    /// 1ページで全件返る（継続トークン無し）。
+    /// markersPresent=falseは形状不一致として呼び出し側が
+    /// 適応型取得へフォールバックする
+    func timedComments(videoID: String) async throws
+        -> (comments: [CommentItem], markersPresent: Bool) {
+        guard let url = URL(
+            string: "https://www.youtube.com/youtubei/v1/next")
+        else { throw APIError.badResponse }
+        let visitorData = Settings.guestVisitorData
+        let request = InnerTubeTransport.makePost(
+            url: url, profile: .android,
+            body: ["continuation":
+                Self.constructedTimedContinuation(
+                    videoID: videoID)],
+            visitorData: visitorData.isEmpty
+                ? nil : visitorData)
+        let (data, response, json) = try await
+            InnerTubeTransport.sendJSON(request)
+        let httpStatus =
+            (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard httpStatus == 200, let json,
+              json["error"] == nil else {
+            let errorStatus = ((json?["error"]
+                as? [String: Any])?["status"] as? String)
+                .map {
+                    String($0.filter {
+                        $0.isLetter || $0.isNumber || $0 == "_"
+                    }.prefix(40))
+                } ?? ""
+            Self.recordDiagLine(
+                key: Diag.data, label: "comments:timedAndroid",
+                line: "comments:timedAndroid: 失敗"
+                    + " http=\(httpStatus) \(data.count / 1024)KB"
+                    + " ctx=ANDROID"
+                    + (errorStatus.isEmpty
+                       ? "" : " errorStatus=\(errorStatus)"))
+            throw APIError.http(httpStatus, nil)
+        }
+        let parsed = ITParse.timedComments(in: json)
+        return parsed
+    }
+
+    /// 時刻順continuationの構築。形式は
+    /// GetCommentsSectionParams:
+    /// {2:{2:videoId}, 3:6,
+    ///  6:{4:{4:videoId, 6:2(時刻順), 15:2},
+    ///     8:"comments-section"}}
+    /// base64をpercent-encodeした文字列
+    static func constructedTimedContinuation(
+        videoID: String) -> String {
+        let options = protoString(field: 4, value: videoID)
+            + protoVarint(field: 6, value: 2)
+            + protoVarint(field: 15, value: 2)
+        let section = protoNested(field: 4, value: options)
+            + protoString(field: 8, value: "comments-section")
+        var data = Data()
+        data.append(protoNested(
+            field: 2,
+            value: protoString(field: 2, value: videoID)))
+        data.append(protoVarint(field: 3, value: 6))
+        data.append(protoNested(field: 6, value: section))
+        return percentEncodedBase64(data)
+    }
+
+
+    /// @handleをチャンネルID（UC…）へ解決する。
+    /// 概要欄の「/ ハンドル」形式等、IDが取れず
+    /// ハンドルだけの場合に遷移前に使う
+    func resolveChannelHandle(_ handle: String) async -> String? {
+        let name = handle.hasPrefix("@")
+            ? String(handle.dropFirst()) : handle
+        guard !name.isEmpty,
+              let json = try? await post(
+                  "navigation/resolve_url",
+                  body: ["url":
+                      "https://www.youtube.com/@\(name)"],
+                  lightweight: true,
+                  diagName: "resolveHandle")
+        else { return nil }
+        return ITParse.channelID(in: json)
+    }
 
 
 
@@ -5538,6 +5627,90 @@ final class ResponseCache {
         tasks.removeAll()
         lock.unlock()
         for task in inFlight { task.cancel() }
+    }
+
+    /// commentEntityPayload、動画内時刻は
+    /// timedMarkersListSyncEntityのマーカー
+    /// （syncItemId=commentId、videoTimeMs）で対応付ける
+    /// （OpenTubeX getTimedCommentPayloads準拠）。
+    /// マーカー一覧にはコメントの無い歓迎／終了メッセージも
+    /// 混ざるため、対応するpayloadがある分だけ返す。
+    /// markersPresentはマーカーentity自体の有無で、
+    /// 時刻付き0件の動画と形状不一致を区別する
+    static func timedComments(in json: JDict)
+        -> (comments: [CommentItem], markersPresent: Bool) {
+        var payloads: [String: JDict] = [:]
+        var payloadEntityKeys: [String: String] = [:]
+        var surfaces: [JDict] = []
+        var heartStates: [String: Bool] = [:]
+        var markers: [(seconds: Double, id: String)] = []
+        var markersPresent = false
+        walk(json) { d in
+            registerEmojiImageIfPresent(in: d)
+            if let payload = dict(d["commentEntityPayload"]),
+               let id = string(
+                   dict(payload["properties"])?["commentId"]),
+               payloads[id] == nil {
+                payloads[id] = payload
+                if let entityKey = string(d["entityKey"]) {
+                    payloadEntityKeys[id] = entityKey
+                }
+            }
+            if let surface = dict(
+                d["commentSurfaceEntityPayload"]) {
+                surfaces.append(surface)
+            }
+            if let state = dict(
+                d["engagementToolbarStateEntityPayload"]),
+               let heartState = string(state["heartState"]) {
+                let hearted =
+                    heartState == "TOOLBAR_HEART_STATE_HEARTED"
+                if let key = string(state["key"]) {
+                    heartStates[key] = hearted
+                }
+                if let key = string(d["entityKey"]) {
+                    heartStates[key] = hearted
+                }
+            }
+            if let entity = dict(
+                d["timedMarkersListSyncEntity"]) {
+                markersPresent = true
+                let sections = array(
+                    dict(entity["timedListData"])?["sections"])
+                for section in sections {
+                    let items = array(
+                        dict(section)?["timedSyncDataList"])
+                    for raw in items {
+                        guard let item = dict(raw),
+                              let id = string(item["syncItemId"])
+                        else { continue }
+                        let ms = (item["videoTimeMs"]
+                            as? NSNumber)?.doubleValue
+                            ?? Double(string(
+                                item["videoTimeMs"]) ?? "")
+                        guard let ms else { continue }
+                        markers.append((ms / 1000, id))
+                    }
+                }
+            }
+        }
+        var result: [CommentItem] = []
+        var seen = Set<String>()
+        for marker in markers.sorted(
+            by: { $0.seconds < $1.seconds }) {
+            guard seen.insert(marker.id).inserted,
+                  let payload = payloads[marker.id],
+                  var comment = parseCommentEntity(
+                      payload, heartStates: heartStates)
+            else { continue }
+            applySurfaceAttachment(
+                to: &comment, payload: payload,
+                entityKey: payloadEntityKeys[marker.id],
+                surfaces: surfaces)
+            comment.timedSeconds = marker.seconds
+            result.append(comment)
+        }
+        return (result, markersPresent)
     }
 
     /// ストレージ管理用
