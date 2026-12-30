@@ -994,11 +994,6 @@ struct SettingsSheetView: View {
     @AppStorage(Settings.commentPretranslateKey)
     private var commentPretranslate = true
     @State private var dataSaver = Settings.dataSaverEnabled
-    // アプリアイコン（"default" / "circle"。実状態はシステム側が持つ）
-    @State private var appIcon =
-        UIApplication.shared.alternateIconName == "AppIconCircle"
-        ? "circle" : "default"
-    @State private var appIconError: String?
     // bot対策
     @State private var rateLimit = Settings.rateLimitEnabled
     @State private var cooldown = Settings.cooldownEnabled
@@ -2266,33 +2261,6 @@ struct SettingsSheetView: View {
                         Text(verbatim: L("tintなし")).tag("none")
                         Text("clear").tag("clear")
                     }
-                }
-                Picker(LK("アプリアイコン"), selection: $appIcon) {
-                    Text(verbatim: L("デフォルト")).tag("default")
-                    Text(verbatim: L("赤丸")).tag("circle")
-                }
-                .disabled(!UIApplication.shared.supportsAlternateIcons)
-                .onChange(of: appIcon) { oldValue, value in
-                    let name: String? = value == "circle" ? "AppIconCircle" : nil
-                    // 失敗時の巻き戻しで再発火しても実状態と一致していれば何もしない
-                    guard name != UIApplication.shared.alternateIconName else { return }
-                    UIApplication.shared.setAlternateIconName(name) { error in
-                        DispatchQueue.main.async {
-                            if error != nil {
-                                appIcon = oldValue
-                                appIconError = L("アイコンを変更できませんでした")
-                            } else {
-                                appIconError = nil
-                            }
-                        }
-                    }
-                }
-                if !UIApplication.shared.supportsAlternateIcons {
-                    Text(verbatim: L("この環境ではアイコンを変更できません"))
-                        .font(.caption).foregroundColor(.gray)
-                } else if let appIconError {
-                    Text(appIconError)
-                        .font(.caption).foregroundColor(.gray)
                 }
             }
             Section(LK("起動")) {
