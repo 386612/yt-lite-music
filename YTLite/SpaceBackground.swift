@@ -194,6 +194,17 @@ final class SpaceSceneState {
                      colorC: displayedC, meteors: packed)
     }
 
+    /// 音反応・流れ星・色遷移が落ち着いているか。
+    /// 落ち着いている間は星の瞬きと星雲の漂いだけなので、
+    /// 描画側で30fpsへ間引いてよい（見た目は変わらない）
+    var isIdle: Bool {
+        bassSmooth < 0.015 && trebleSmooth < 0.015
+            && beatGlow < 0.01 && meteors.isEmpty
+            && simd_distance(displayedA, targetA) < 0.01
+            && simd_distance(displayedB, targetB) < 0.01
+            && simd_distance(displayedC, targetC) < 0.01
+    }
+
     private func spawnMeteor() {
         guard meteors.count < 4 else { return }
         // 上半分のランダムな位置から斜め下へ。方向は
@@ -254,12 +265,25 @@ struct SpaceBackgroundView: UIViewRepresentable {
         view.enableSetNeedsDisplay = false
         view.preferredFramesPerSecond = fps
         view.isPaused = !isActive
+        // 描画解像度は画面の半分（画素数は1/4）。
+        // 星雲は柔らかい絵で、星の芯もネイティブで
+        // 約10px幅あるため、半分でも拡大表示でほぼ
+        // 同じに見える。全画面フラグメントの計算量が
+        // 1/4になり、通常操作・シート表示の引っかかり
+        // （GPU飽和）が大きく減る
+        view.contentScaleFactor = UIScreen.main.scale * 0.5
         return view
     }
 
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.activeProvider = activeProvider
         guard let metalView = view as? MTKView else { return }
+        let targetScale = (metalView.window?.screen.scale
+                           ?? UIScreen.main.scale) * 0.5
+        if abs(metalView.contentScaleFactor
+               - targetScale) > 0.01 {
+            metalView.contentScaleFactor = targetScale
+        }
         if metalView.preferredFramesPerSecond != fps {
             metalView.preferredFramesPerSecond = fps
         }
@@ -319,6 +343,8 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
 
     var pipeline: Pipeline?
     var activeProvider: (() -> Bool)?
+    /// 直前に描いた時刻（無音時の30fps間引き用）
+    private var lastDrawTime: CFTimeInterval = 0
 
     /// uniformは全てfloat4で揃え、Swift側とMetal側の
     /// アライメントずれを避ける
@@ -338,6 +364,16 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
                  drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
+        // 音反応が落ち着いている間（無音・一時停止・
+        // 曲なし）は30fpsへ間引く。星の瞬きと星雲の
+        // 漂いは緩やかなので見た目は変わらない。
+        // 間引いた分は次フレームのdtに含まれるため
+        // 時間の進みは連続する
+        let now = CACurrentMediaTime()
+        if SpaceSceneState.shared.isIdle,
+           now - lastDrawTime < 1.0 / 30.0 - 0.002 {
+            return
+        }
         guard let pipeline,
               activeProvider?() ?? true,
               let drawable = view.currentDrawable,
@@ -347,8 +383,8 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
               let encoder = commandBuffer
                 .makeRenderCommandEncoder(descriptor: descriptor)
         else { return }
-        let frame = SpaceSceneState.shared.advance(
-            now: CACurrentMediaTime())
+        lastDrawTime = now
+        let frame = SpaceSceneState.shared.advance(now: now)
         var uniforms = Uniforms(
             params0: SIMD4(Float(view.drawableSize.width),
                            Float(view.drawableSize.height),
@@ -425,16 +461,24 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
         return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
     }
 
-    static float fbm(float2 p) {
+    // octavesは用途で絞る（ワープと暗黒帯は低周波だけ
+    // で足り、密度と細部も最上位オクターブの寄与は
+    // 振幅0.04と小さい）。平均値が5オクターブ時と
+    // 揃うよう補正し、星雲の濃さの分布を変えない。
+    // ノイズ評価は1ピクセルあたり25回→17回
+    static float fbm(float2 p, int octaves) {
         float value = 0.0;
         float amplitude = 0.55;
         float2x2 rot = float2x2(0.80, 0.60, -0.60, 0.80);
         for (int i = 0; i < 5; i++) {
+            if (i >= octaves) { break; }
             value += amplitude * valueNoise(p);
             p = rot * p * 2.03 + float2(11.3, 7.1);
             amplitude *= 0.52;
         }
-        return value;
+        float meanCorrection = octaves == 3 ? 0.058
+            : octaves == 4 ? 0.020 : 0.0;
+        return value + meanCorrection;
     }
 
     // 星1層。格子ごとに1つ星を置き、距離で光らせる。
@@ -449,11 +493,18 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
         float2 offset = (hash22(cell + seed * 1.7) - 0.5) * 0.72;
         float2 d = local - offset;
         float dist = length(d);
+        // 星から遠いピクセルは光がほぼ0（ハローは
+        // exp(-0.48*14)≈0.001）。回折スパイクのある
+        // 明るい星だけは先端まで計算する
+        if (dist > 0.48 && !(spikes && h > 0.965)) {
+            return float3(0.0);
+        }
         float twinkle = 0.72 + 0.28 * sin(time * (1.5 + h * 3.0)
                                           + h * 43.7);
         twinkle *= 1.0 + treble * 0.9;
         // 星の明るさは偏らせる（大半は淡く、少数が明るい）
-        float magnitude = pow(h, 6.0);
+        float h2 = h * h;
+        float magnitude = h2 * h2 * h2;
         float core = exp(-dist * dist * 220.0) * 1.6;
         float halo = exp(-dist * 14.0) * 0.22;
         float light = (core + halo) * magnitude * twinkle;
@@ -481,9 +532,14 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
         float2 ba = head - tail;
         float t = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
         float dist = length(pa - ba * t);
+        float headDist = length(p - head);
+        // 軌跡から離れたピクセルは光がほぼ0
+        if (dist > 0.12 && headDist > 0.12) {
+            return 0.0;
+        }
         float body = exp(-dist * 160.0) * t * t;
         float glow = exp(-dist * 26.0) * t * 0.35;
-        float headLight = exp(-length(p - head) * 90.0) * 1.4;
+        float headLight = exp(-headDist * 90.0) * 1.4;
         return (body + glow + headLight) * life;
     }
 
@@ -504,25 +560,27 @@ final class SpaceRenderer: NSObject, MTKViewDelegate {
         float2 nebulaP = p * (1.55 - bass * 0.10);
         float drift = time * 0.008;
         float2 warp = float2(
-            fbm(nebulaP + float2(drift, 0.0)),
-            fbm(nebulaP + float2(5.2, 1.3) - drift));
+            fbm(nebulaP + float2(drift, 0.0), 3),
+            fbm(nebulaP + float2(5.2, 1.3) - drift, 3));
         float density = fbm(nebulaP + warp * 2.1
-                            + float2(-drift * 1.4, drift));
+                            + float2(-drift * 1.4, drift), 4);
         float detail = fbm(nebulaP * 2.6 - warp * 1.6
-                           + float2(3.7, 9.2) + drift * 2.0);
+                           + float2(3.7, 9.2) + drift * 2.0, 4);
         float clouds = smoothstep(0.32, 0.92, density);
         float wisps = smoothstep(0.45, 0.95, detail);
 
         float3 color = float3(0.008, 0.008, 0.028);
         color += u.colorC.rgb * clouds * 0.55;
-        color += u.colorA.rgb * pow(clouds, 2.0) * 0.85;
-        color += u.colorB.rgb * pow(wisps, 3.0) * clouds * 1.15;
+        color += u.colorA.rgb * clouds * clouds * 0.85;
+        color += u.colorB.rgb * wisps * wisps * wisps
+            * clouds * 1.15;
         // 星雲の芯の発光（ブルーム代わりのにじみ）
+        float coreGlow = clouds * wisps;
         color += (u.colorA.rgb + u.colorB.rgb) * 0.5
-            * pow(clouds * wisps, 3.0) * 1.5;
+            * coreGlow * coreGlow * coreGlow * 1.5;
         // 暗黒帯（星雲を横切る塵の影）で奥行きを出す
         float dust = fbm(nebulaP * 1.8 + warp * 2.6
-                         + float2(8.4, 2.9));
+                         + float2(8.4, 2.9), 3);
         color *= 1.0 - smoothstep(0.55, 0.85, dust) * 0.45;
         // 低音の脈動とビートの閃光
         color *= 1.0 + bass * 0.45 + beat * 0.18;
