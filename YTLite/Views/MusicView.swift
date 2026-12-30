@@ -1097,7 +1097,7 @@ private struct MusicViewContent: View {
     /// 再生画面の枠に使う縦横比。「画像比率に合わせる」
     /// OFF・未取得の間は従来通り1（正方形）
     private func artworkAspect(_ track: VideoItem) -> CGFloat {
-        guard musicArtworkMatchAspect,
+        guard !spaceMode, musicArtworkMatchAspect,
               let aspect = artworkAspects[track.id],
               aspect > 0 else { return 1 }
         return CGFloat(aspect)
@@ -1327,6 +1327,11 @@ private struct MusicViewContent: View {
     private let dataAPI = InnerTubeData()
     @AppStorage(Settings.musicAmbientBackgroundKey)
     private var musicAmbientBackground = true
+    /// スペースモード（設定→表示）。ONで全タブと
+    /// 再生画面の背景が星空＋星雲になり、アートワークが
+    /// 惑星表示になる
+    @AppStorage(Settings.spaceModeKey)
+    private var spaceMode = false
     // プレイリストアイコンの再生中曲への追従（デフォルトOFF）
     @AppStorage(Settings.musicPlaylistIconFollowTrackKey)
     private var playlistIconFollowTrack = false
@@ -1405,8 +1410,13 @@ private struct MusicViewContent: View {
     /// 見た目の差は被せで出す：タブ側は暗い膜＋下部
     /// グラデーション（設定OFF・曲なしは単色）、再生画面
     /// 側（undimmed）は被せなしで、展開度で薄れて出る
-    private func sharedBackground(undimmed: Bool = false)
+    private func sharedBackground(undimmed: Bool = false,
+                                  tabIndex: Int? = nil)
         -> some View {
+        if spaceMode {
+            return AnyView(spaceBackground(
+                undimmed: undimmed, tabIndex: tabIndex))
+        }
         let track = currentTrack
         // タブ側の黒幕は展開度に連動させず0.45固定。
         // 展開中に曲が変わるとタブが再評価され、黒幕0で
@@ -1414,7 +1424,7 @@ private struct MusicViewContent: View {
         // 遷移中の薄れはタブ全体のフェードで賄う
         let factor: Double = undimmed ? 1 : 0
         let ambient = musicAmbientBackground && track != nil
-        return ZStack {
+        return AnyView(ZStack {
             Color.black
             // 曲が無い時は空IDで前面・背面を消す
             // （再再生時に前セッションの背景が残らない）
@@ -1444,6 +1454,45 @@ private struct MusicViewContent: View {
         .allowsHitTesting(false)
         // Musicは常時ダーク配色（タブ中身と同じく固定し、
         // ライトテーマで単色背景だけ白くならないように）
+        .environment(\.colorScheme, .dark))
+    }
+
+    /// スペースモードの背景。星空＋星雲（Metal）を敷き、
+    /// 文字が読めるようタブ側は暗い膜と下部グラデーション、
+    /// 再生画面側は歌詞／コメント表示中だけ膜を濃くする。
+    /// 描画可否はタブ選択・展開度・前面状態で決め、
+    /// draw側でもproviderで読み直す（タブ中身は展開度の
+    /// 変化で再評価されないため）
+    private func spaceBackground(undimmed: Bool,
+                                 tabIndex: Int?) -> some View {
+        let musicState = state
+        let provider: () -> Bool = {
+            guard AppVisibility.isActive else { return false }
+            let progress = musicState.nowPlaying
+                .nowPlayingProgress
+            if undimmed {
+                return progress > 0.01
+            }
+            return (tabIndex == nil
+                    || musicState.nav.tab == tabIndex)
+                && progress < 0.5
+        }
+        let dim: Double = undimmed
+            ? (showLyrics || showMusicComments ? 0.38 : 0.10)
+            : 0.30
+        return ZStack {
+            Color.black
+            SpaceBackgroundView(isActive: provider(),
+                                fps: membraneFPS.rawValue,
+                                activeProvider: provider)
+            Color.black.opacity(dim)
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.55)],
+                startPoint: .center,
+                endPoint: .bottom)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
         .environment(\.colorScheme, .dark)
     }
 
@@ -1454,7 +1503,10 @@ private struct MusicViewContent: View {
     /// （開いたまま曲が変わった場合は通常通りフェード）
     @ViewBuilder
     private func detailBackground(tabIndex: Int) -> some View {
-        if musicAmbientBackground, let track = currentTrack {
+        if spaceMode {
+            spaceBackground(undimmed: false,
+                            tabIndex: tabIndex)
+        } else if musicAmbientBackground, let track = currentTrack {
             ZStack {
                 Color.black
                 MusicPlayerBackground(
@@ -1499,7 +1551,7 @@ private struct MusicViewContent: View {
         // 背景はタブ中身自身が持つ（TabViewの背面に置くと
         // TabViewの不透明描画に隠れて見えない）
         .background {
-            sharedBackground()
+            sharedBackground(tabIndex: index)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
@@ -1508,7 +1560,8 @@ private struct MusicViewContent: View {
             .background {
                 // アートワーク背景時は被せを薄くして浮かせない
                 YTFrostedBackground(
-                    overlayOpacity: musicAmbientBackground
+                    overlayOpacity: spaceMode ? 0.05
+                        : musicAmbientBackground
                         && currentTrack != nil ? 0.08 : 0.65)
                     .ignoresSafeArea(edges: .top)
             }
@@ -1934,6 +1987,21 @@ private struct MusicViewContent: View {
                 }
             }
         }
+        .onChange(of: artworkPalettes[currentTrack?.id ?? ""]) {
+            _, palette in
+            if spaceMode {
+                SpaceSceneState.shared.setPalette(palette)
+            }
+        }
+        .onChange(of: spaceMode) { _, enabled in
+            if enabled {
+                SpaceSceneState.shared.setPalette(
+                    currentTrack.flatMap {
+                        artworkPalettes[$0.id]
+                    })
+            }
+            updateWaveformAnalyzer()
+        }
         .onChange(of: session.musicNowPlayingRequestCounter) { _, _ in
             // YTLite側ミニプレーヤーのタップでMusicへ切り替わった時、
             // そのまま再生画面を開く
@@ -1948,7 +2016,7 @@ private struct MusicViewContent: View {
                 shortcutCenter.notePlaybackStarted()
             }
             // 一時停止中は波形が固まらないよう畳む
-            if !playing, waveformStyle != .off {
+            if !playing, waveformStyle != .off || spaceMode {
                 WaveformAnalyzer.shared.decayToZero()
             }
         }
@@ -3341,10 +3409,19 @@ private struct MusicViewContent: View {
             .padding(.horizontal, 12)
             .frame(height: 44)
             .background(
-                musicAmbientBackground && currentTrack != nil
+                spaceMode
+                    ? Color.white.opacity(0.10)
+                    : musicAmbientBackground && currentTrack != nil
                     ? Color.white.opacity(0.14)
                     : Color(white: 0.15))
             .cornerRadius(10)
+            .overlay {
+                if spaceMode {
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(Color.white.opacity(0.28),
+                                lineWidth: 0.7)
+                }
+            }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
 
@@ -4863,12 +4940,20 @@ private struct MusicViewContent: View {
                             // 波形時は円形。ただし比率枠で
                             // 正方形でない時は角丸四角
                             // （円形にすると横長が楕円になる）
-                            cornerRadius: waveformStyle == .off
+                            cornerRadius: (waveformStyle == .off
+                                && !spaceMode)
                                 || abs(geo.size.width
                                        - geo.size.height) > 2
                                 ? 16 : geo.size.width / 2)
                             .frame(width: geo.size.width,
                                    height: geo.size.height)
+                            .overlay {
+                                if spaceMode {
+                                    SpacePlanetShade(
+                                        glowColor: waveformColor(
+                                            track))
+                                }
+                            }
                             // デフォルト（波形オフ）は基準
                             // 310pt、再生時そのまま310pt、
                             // 停止時270pt（270/310≒0.871）
@@ -4876,6 +4961,7 @@ private struct MusicViewContent: View {
                             // isPlayingだとスキップ直後の読み込み中
                             // に縮んでしまう
                             .scaleEffect(waveformStyle == .off
+                                         && !spaceMode
                                          ? (!artworkPaused
                                             ? 1.0 : 0.871)
                                          : (!artworkPaused
@@ -4896,8 +4982,10 @@ private struct MusicViewContent: View {
                 // 従来の正方形（310／268）の中に比率枠を
                 // 収める。横長は横幅いっぱい・縦は短く、
                 // 縦長は高さいっぱい・横は狭くなる
-                .frame(maxWidth: waveformStyle == .off ? 310 : 268,
-                       maxHeight: waveformStyle == .off ? 310 : 268)
+                .frame(maxWidth: waveformStyle == .off
+                           && !spaceMode ? 310 : 268,
+                       maxHeight: waveformStyle == .off
+                           && !spaceMode ? 310 : 268)
                 .animation(.easeInOut(duration: 0.3),
                            value: waveformStyle)
                 .animation(.easeInOut(duration: 0.3),
@@ -5244,7 +5332,7 @@ private struct MusicViewContent: View {
         // 0.94倍。縮小は展開している分だけ効かせ、
         // ミニ表示は従来寸法
         let pauseScale: CGFloat
-        if waveformStyle == .off {
+        if waveformStyle == .off, !spaceMode {
             pauseScale = !artworkPaused
                 ? 1.0
                 : 1.0 - 0.129 * progress
@@ -5278,7 +5366,8 @@ private struct MusicViewContent: View {
         // 円形のまま縮んでいき、ミニで四角に戻る。
         // 比率枠で正方形でない時は角丸四角のまま
         // （円形にすると横長が楕円になるため）
-        let fullCornerRadius = waveformStyle == .off
+        let fullCornerRadius = (waveformStyle == .off
+            && !spaceMode)
             || abs(fullWidth - fullHeight) > 2
             ? 16 : fullWidth / 2
         let cornerRadius = (5 + (fullCornerRadius - 5)
@@ -5325,17 +5414,37 @@ private struct MusicViewContent: View {
             cornerRadius: cornerRadius,
             style: .circular)
             .inset(by: progress > 0.99 ? -80 : 0))
+        .overlay {
+            if spaceMode {
+                SpacePlanetShade(
+                    glowColor: waveformColor(track))
+                    .opacity(progress)
+            }
+        }
+        .background {
+            if spaceMode {
+                Circle()
+                    .fill(waveformColor(track)
+                        .opacity(0.32 * progress))
+                    .blur(radius: 42)
+                    .scaleEffect(1.18)
+            }
+        }
         // タッチ判定は縮小前の枠で定義し、scaleEffectで
         // 見た目と一緒に縮ませる（後で付けるとミニ表示時も
         // 全画面寸法の判定が残りかねない）
         .contentShape(RoundedRectangle(
             cornerRadius: cornerRadius, style: .circular))
         .scaleEffect(scale * pauseScale)
+        .modifier(SpacePlanetPulseModifier(
+            enabled: spaceMode && progress > 0.9
+                && !showLyrics && !showMusicComments))
         .animation(.spring(response: 0.42,
                            dampingFraction: 0.9),
                    value: artworkPaused)
         // 棒／膜⇄オフの切替で四角⇄円形が滑らかに移る
         .animation(.easeInOut(duration: 0.3), value: waveformStyle)
+        .animation(.easeInOut(duration: 0.3), value: spaceMode)
         // アートワークのオン／オフも滑らかに移る
         .animation(.easeInOut(duration: 0.3),
                    value: waveformArtworkOn)
@@ -5739,11 +5848,12 @@ private struct MusicViewContent: View {
     /// 膜の描画だけシート中は止める）
     private var waveformAnalyzing: Bool {
         scenePhase == .active
-            && isPresented && !showLyrics
-            && !showMusicComments && player.isPlaying
-            && (nowPlayingProgress > 0.55
-                || (waveformStyle == .membrane
-                    && nowPlayingProgress > 0.01))
+            && isPresented && player.isPlaying
+            && (spaceMode
+                || (!showLyrics && !showMusicComments
+                    && (nowPlayingProgress > 0.55
+                        || (waveformStyle == .membrane
+                            && nowPlayingProgress > 0.01))))
     }
 
     /// 音声タップは常時付けっぱなしにし（棒→オフでも
@@ -5754,7 +5864,7 @@ private struct MusicViewContent: View {
     /// 現在の時だけアイテムを渡す
     private func updateWaveformAnalyzer() {
         WaveformAnalyzer.shared.setEnabled(
-            waveformStyle != .off,
+            waveformStyle != .off || spaceMode,
             analyzing: waveformAnalyzing,
             currentItem: currentTrack != nil
                 ? player.player.currentItem : nil)

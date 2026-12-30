@@ -1,4 +1,5 @@
 import SwiftUI
+import simd
 import Metal
 import MetalKit
 import QuartzCore
@@ -57,8 +58,6 @@ final class SpaceSceneState {
         func vivid(_ r: Double, _ g: Double, _ b: Double,
                    targetMax: Float) -> SIMD3<Float> {
             var color = SIMD3<Float>(Float(r), Float(g), Float(b))
-            let maxC = max(color.x, max(color.y, color.z))
-            let minC = min(color.x, min(color.y, color.z))
             // 彩度を持ち上げる（平均から離す）
             let mean = (color.x + color.y + color.z) / 3
             color = SIMD3(mean, mean, mean)
@@ -70,7 +69,6 @@ final class SpaceSceneState {
                 // モノクロのアートワークは青紫の星雲にする
                 color = SIMD3(0.35, 0.30, 0.80) * targetMax
             }
-            _ = maxC; _ = minC
             return simd_clamp(color, SIMD3(0, 0, 0),
                               SIMD3(1, 1, 1))
         }

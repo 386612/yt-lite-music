@@ -26,6 +26,10 @@ struct RootView: View {
     }
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Settings.liquidGlassKey) private var liquidGlass = true
+    /// スペースモード。ONでダーク固定＋タブバーを
+    /// ガラス寄りにする（背景自体は各タブが持つ）
+    @AppStorage(Settings.spaceModeKey)
+    private var spaceMode = false
     /// 通信量HUD（設定→診断）。最前面に重ねる
     @AppStorage(Settings.trafficHUDEnabledKey)
     private var trafficHUDEnabled = false
@@ -203,7 +207,7 @@ struct RootView: View {
                 // すりガラスに見えなくなるため敷かない
                 // （黒の被せだけ濃くする）
                 Rectangle().fill(.ultraThinMaterial)
-                Color.black.opacity(0.65)
+                Color.black.opacity(spaceMode ? 0.32 : 0.65)
             }
             .ignoresSafeArea(edges: .bottom)
         }
@@ -367,7 +371,9 @@ struct RootView: View {
             }
 
         }
-        .background(YTColor.background)
+        .background(spaceMode ? Color.black
+                    : YTColor.background)
+        .preferredColorScheme(spaceMode ? .dark : nil)
         .environmentObject(session)
         .environment(\.playbackSessionRef, session)
         .onAppear {
