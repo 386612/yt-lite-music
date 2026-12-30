@@ -41,11 +41,15 @@ final class MusicNavigationState: ObservableObject {
     @Published var removingPlaylistTrackKeys: Set<String> = []
     @Published var isLoadingList: Bool = false
     @Published var libraryLoadRequest: Int = 0
-    /// スペースモードで自由航行中か（パネル非表示）。
-    /// 背景描画の可否判定と再生バーの出し分けに使う
+    /// スペースモードの宇宙空間が表示中か。
+    /// 背景描画の可否判定に使う
     /// （通常モードでは常にfalseのまま）
     @Published var galaxyMapVisible: Bool =
         Settings.spaceMode
+    /// スペースモードで太陽（再生中）へ飛ぶ要求の世代。
+    /// ウィジェットタップ等、従来は再生画面を開いていた
+    /// 入口を太陽への飛行に読み替えるために使う
+    @Published var spaceSunFocusCounter: Int = 0
     /// 詳細の横ドラッグで曲行タップを抑止する状態。
     /// ラッパー（ジェスチャ側）と曲行（Button側）が
     /// 同じインスタンスを見る必要があるためここに置く。
@@ -188,6 +192,10 @@ struct SpacePlayRequest: Equatable {
     let id = UUID()
     var items: [MusicItem]
     var startAt: Int
+    /// 再生元プレイリストのbrowseID（自動キャッシュ
+    /// 判定用。棚・検索等はnil）
+    var sourceBrowseID: String? = nil
+    var shuffle: Bool = false
 }
 
 /// スペースモードのキュー小惑星帯タップによる
@@ -196,6 +204,39 @@ struct SpacePlayRequest: Equatable {
 struct SpaceQueueJumpRequest: Equatable {
     let id = UUID()
     var index: Int
+}
+
+/// スペースモードの衛星（プレイリスト／アルバム等）
+/// タップによる詳細取得要求。既存のopen経路で
+/// nav.openedTracksへ曲一覧が入り、宇宙側はそれを
+/// 星として表示する（詳細画面自体は出さない）
+struct SpaceOpenListRequest: Equatable {
+    let id = UUID()
+    var item: MusicItem
+}
+
+/// スペースモードの検索要求。submitで検索実行、
+/// それ以外は入力中の候補取得だけを行う
+struct SpaceSearchRequest: Equatable {
+    let id = UUID()
+    var query: String
+    var submit: Bool
+}
+
+/// スペースモードの歌詞取得要求（太陽に近づいた時）。
+/// 取得結果はlyricsStateのキャッシュに入り、宇宙側は
+/// 現在行だけをラベルとして表示する
+struct SpaceLyricsRequest: Equatable {
+    let id = UUID()
+    var trackID: String
+}
+
+/// スペースモードの再生操作要求（いいね・シャッフル）。
+/// キュー並び替え等の既存ロジックをchrome側で実行する
+struct SpaceControlRequest: Equatable {
+    let id = UUID()
+    var kind: Kind
+    enum Kind { case like, shuffle }
 }
 
 /// キュー再生（曲行の現在曲・いいね表示でも使う）
@@ -224,6 +265,11 @@ final class MusicQueueState: ObservableObject {
     @Published var spacePlayRequest: SpacePlayRequest?
     @Published var spaceQueueJumpRequest:
         SpaceQueueJumpRequest?
+    @Published var spaceOpenListRequest:
+        SpaceOpenListRequest?
+    @Published var spaceSearchRequest: SpaceSearchRequest?
+    @Published var spaceLyricsRequest: SpaceLyricsRequest?
+    @Published var spaceControlRequest: SpaceControlRequest?
     @Published var likedIDs: Set<String> = []
     /// いいね送信中の曲ID（連打でサーバーと表示が
     /// 食い違わないよう直列化。表示には使わない）
@@ -1731,16 +1777,30 @@ private struct MusicViewContent: View {
         }
         .overlay(alignment: .bottom) {
             if let toast {
-                Text(toast)
-                    .font(.footnote.bold()).foregroundColor(.white)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(Color(white: 0.22))
-                    .clipShape(Capsule())
-                    .padding(.bottom, spaceMode
-                             ? (currentTrack == nil ? 28 : 104)
-                             : tabBarFootprint
-                             + (currentTrack == nil ? 13 : 81))
-                    .transition(.opacity)
+                if spaceMode {
+                    // 宇宙空間ではカプセルを出さず、
+                    // 天文図の注記のような文字だけにする
+                    Text(toast)
+                        .font(.footnote.bold())
+                        .foregroundColor(.white)
+                        .shadow(color: .black.opacity(0.8),
+                                radius: 6)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 28)
+                        .transition(.opacity)
+                } else {
+                    Text(toast)
+                        .font(.footnote.bold())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color(white: 0.22))
+                        .clipShape(Capsule())
+                        .padding(.bottom, tabBarFootprint
+                                 + (currentTrack == nil
+                                    ? 13 : 81))
+                        .transition(.opacity)
+                }
             }
         }
         // 展開度の変化を明示的にアニメーションさせる。
@@ -1762,6 +1822,14 @@ private struct MusicViewContent: View {
     @ViewBuilder
     private func chromeStack(_ geo: GeometryProxy)
         -> some View {
+        if spaceMode {
+            // 宇宙空間では再生バー・再生画面・波形等の
+            // 既存UIを一切出さない。再生・キュー・歌詞等の
+            // ロジックはchromeChangeModifiers側で生き続け、
+            // 操作は太陽系側の天体とラベルが担う
+            Color.clear
+                .allowsHitTesting(false)
+        } else {
         ZStack(alignment: .bottom) {
             // 再生画面の背景。閉じている間も曲切替に合わせて
             // 裏でフェードしておくため常駐させ、表示だけ
@@ -1856,6 +1924,7 @@ private struct MusicViewContent: View {
                     fullArtworkFrame = converted
                 }
             }
+        }
         }
     }
 
@@ -2098,27 +2167,94 @@ private struct MusicViewContent: View {
                     currentTrack.flatMap {
                         artworkPalettes[$0.id]
                     })
+                // 宇宙空間ではシート・再生画面を出さない。
+                // 開いたまま切り替わった分は閉じておく
+                showSettings = false
+                showQueue = false
+                showWaveformSettings = false
+                showLyricsProviderPicker = false
+                saveTarget = nil
+                showLyrics = false
+                showMusicComments = false
+                if nowPlayingProgress > 0 {
+                    nowPlayingProgress = 0
+                    nowPlayingExpandedSettled = false
+                }
             }
             updateWaveformAnalyzer()
         }
         .onChange(of: state.queueState.spacePlayRequest) {
             _, request in
-            // おすすめ曲の彗星タップ。曲行タップと同じ
-            // playQueue経路で再生する（オフライン絞り込み
-            // 等も既存処理に任せる）
+            // おすすめ曲の彗星・曲の星タップ。曲行タップと
+            // 同じplayQueue経路で再生する（オフライン
+            // 絞り込み等も既存処理に任せる）
             guard let request else { return }
-            playQueue(request.items, startAt: request.startAt)
+            playQueue(request.items, startAt: request.startAt,
+                      sourceBrowseID: request.sourceBrowseID,
+                      shuffle: request.shuffle)
         }
         .onChange(of: state.queueState.spaceQueueJumpRequest) {
             _, request in
             guard let request else { return }
             selectQueueIndex(request.index)
         }
+        .onChange(of: state.queueState.spaceOpenListRequest) {
+            _, request in
+            // 衛星タップ。既存open経路で曲一覧だけ取得し、
+            // 詳細画面は出さず宇宙側が星として表示する
+            guard let request else { return }
+            open(request.item, siblings: [])
+        }
+        .onChange(of: state.queueState.spaceSearchRequest) {
+            _, request in
+            guard let request else { return }
+            query = request.query
+            if request.submit {
+                Task { await runSearch() }
+            } else {
+                scheduleSuggestions(for: request.query)
+            }
+        }
+        .onChange(of: state.queueState.spaceControlRequest) {
+            _, request in
+            guard let request else { return }
+            switch request.kind {
+            case .like:
+                if let track = currentTrack {
+                    toggleLike(track)
+                }
+            case .shuffle:
+                toggleShuffleReorderingQueue()
+            }
+        }
+        .onChange(of: state.queueState.spaceControlRequest) {
+            _, request in
+            guard let request else { return }
+            switch request.kind {
+            case .like:
+                if let track = currentTrack {
+                    toggleLike(track)
+                }
+            case .shuffle:
+                toggleShuffleReorderingQueue()
+            }
+        }
+        .onChange(of: state.queueState.spaceLyricsRequest) {
+            _, request in
+            guard let request, let track = currentTrack,
+                  track.id == request.trackID else { return }
+            loadLyrics(track)
+        }
         .onChange(of: session.musicNowPlayingRequestCounter) { _, _ in
             // YTLite側ミニプレーヤーのタップでMusicへ切り替わった時、
-            // そのまま再生画面を開く
+            // そのまま再生画面を開く。スペースモードでは
+            // 再生画面の代わりに太陽へ飛ぶ
             if currentTrack != nil {
-                openNowPlaying()
+                if spaceMode {
+                    state.nav.spaceSunFocusCounter += 1
+                } else {
+                    openNowPlaying()
+                }
             }
         }
         .onChange(of: player.isPlaying) { _, playing in
@@ -2229,7 +2365,11 @@ private struct MusicViewContent: View {
             // 信号の変化を取りこぼしても再生画面を開く
             if currentTrack != nil,
                session.musicNowPlayingRequestCounter > 0 {
-                openNowPlaying()
+                if spaceMode {
+                    state.nav.spaceSunFocusCounter += 1
+                } else {
+                    openNowPlaying()
+                }
             }
             // 初回表示時にisPresentedの変化を取りこぼしても
             // 初期タブを取得する（ショートカット再生開始までは
