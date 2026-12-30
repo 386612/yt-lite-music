@@ -41,6 +41,10 @@ final class MusicNavigationState: ObservableObject {
     @Published var removingPlaylistTrackKeys: Set<String> = []
     @Published var isLoadingList: Bool = false
     @Published var libraryLoadRequest: Int = 0
+    /// スペースモードで銀河マップを表示中か。
+    /// 背景描画の可否判定と再生バーの出し分けに使う
+    /// （通常モードでは常にfalseのまま）
+    @Published var galaxyMapVisible: Bool = false
     /// 詳細の横ドラッグで曲行タップを抑止する状態。
     /// ラッパー（ジェスチャ側）と曲行（Button側）が
     /// 同じインスタンスを見る必要があるためここに置く。
