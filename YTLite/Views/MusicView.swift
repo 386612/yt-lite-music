@@ -2115,27 +2115,11 @@ private struct MusicViewContent: View {
     /// 戻るのは左上ロゴタップのみ（「YTLiteへ」ボタンは置かない）
     private var header: some View {
         HStack(spacing: 18) {
-            Button {
-                // 詳細表示中でもYTLiteへ戻る。openedListは保持し、
-                // Musicへ戻った時に詳細画面のままにする
-                // （詳細を閉じるのは左端スワイプ等）。
-                // 入る時（RootView側）と同じ0.25秒でフェードアウト。
-                // Music専用版には戻り先が無いため何もしない
-                if !AppVariant.isMusicOnly {
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        isPresented = false
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    ModeLogoView(isMusic: true)
-                    ModeLogoTextView(text: "Music",
-                                     color: .white)
-
-                }
-                .contentShape(Rectangle())
+            HStack(spacing: 5) {
+                ModeLogoView()
+                ModeLogoTextView(text: "Music",
+                                 color: .white)
             }
-            .buttonStyle(.plain)
             Spacer()
             if openedList == nil {
                 Button {
