@@ -1,18 +1,13 @@
 name: Build YTLite Music IPA
-# Music専用版（music-onlyブランチ）のビルド。
-# ブランチごとにbuild.ymlの中身を分け、通常版
-# （main）とは別リリース（ytlite-music-latest）へ
-# 公開して互いに干渉しない。別ファイルにしないのは、
-# workflow_dispatch（レースrunのdispatch）が
-# デフォルトブランチに無いファイルでは使えないため。
-# mainのbuild.yml改善を取り込む時は、競合したら
-# Music側の差分（scheme・IPA名・タグ等）を残す
+# Music専用版のビルド。通常版（386612/yt-lite）とは
+# 別リポジトリ・別リリース（ytlite-music-latest）で、
+# 互いに干渉しない
 # レースrunの識別用。手動実行は race が付かない
 run-name: Build ${{ inputs.runner || 'race-starter' }}${{ inputs.race && ' race' || '' }}
 
 on:
   push:
-    branches: [music-only]
+    branches: [main]
     paths-ignore:
       - '**.md'
   workflow_dispatch:
@@ -175,7 +170,7 @@ jobs:
           # 先頭コミットだけだと説明から漏れる。
           # push時のstarterはビルド失敗でも成功扱いになるため、
           # レースrun（workflow_dispatch）の成功だけを見る
-          PREV_SHA=$(gh api "repos/$REPO/actions/workflows/build.yml/runs?status=success&event=workflow_dispatch&branch=music-only&per_page=30" \
+          PREV_SHA=$(gh api "repos/$REPO/actions/workflows/build.yml/runs?status=success&event=workflow_dispatch&branch=main&per_page=30" \
             --jq "[.workflow_runs[] | select(.head_sha != \"$SHA\")] | first | .head_sha // empty" \
             2>/dev/null || true)
           if [ -n "$PREV_SHA" ]; then
@@ -210,9 +205,9 @@ jobs:
           except OSError:
               pass
 
-          # リポジトリのapps-music.jsonを雛形にし、無ければ最小構成から作る
+          # リポジトリのapps.jsonを雛形にし、無ければ最小構成から作る
           try:
-              with open("apps-music.json", encoding="utf-8") as f:
+              with open("apps.json", encoding="utf-8") as f:
                   data = json.load(f)
           except (OSError, ValueError):
               data = {

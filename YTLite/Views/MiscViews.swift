@@ -5944,13 +5944,13 @@ struct SettingsSheetView: View {
                     .textSelection(.enabled)
                 Button(L("LICENSEをGitHubで開く")) {
                     if let url = URL(string:
-                        "https://github.com/386612/yt-lite/blob/main/LICENSE") {
+                        "https://github.com/386612/yt-lite-music/blob/main/LICENSE") {
                         openURL(url)
                     }
                 }
                 Button(L("THIRD_PARTY_NOTICES.mdをGitHubで開く")) {
                     if let url = URL(string:
-                        "https://github.com/386612/yt-lite/blob/main/THIRD_PARTY_NOTICES.md") {
+                        "https://github.com/386612/yt-lite-music/blob/main/THIRD_PARTY_NOTICES.md") {
                         openURL(url)
                     }
                 }

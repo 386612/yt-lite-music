@@ -21,12 +21,13 @@ import WidgetKit
 /// embedded.mobileprovision）から実際のIDを読む
 /// （宣言したIDそのままだと共有コンテナが一致しない）。
 
-/// ビルド種別。通常版（YTLite）とMusic専用版
-/// （YTLiteMusic、music-onlyブランチで別ビルド）を
-/// 同じコードから作るための切替。Music専用版は
-/// コンパイル条件MUSIC_ONLY付きの別ターゲットで、
-/// bundle ID・App Group・URLスキーム・配布リリースを
-/// 通常版と分けて共存・非干渉にする
+/// ビルド種別。通常版（YTLite、386612/yt-lite）と
+/// Music専用版（YTLiteMusic、このリポジトリ）は
+/// 別々に編集・ビルドする。Music専用版はコンパイル
+/// 条件MUSIC_ONLY付きで、bundle ID・App Group・
+/// URLスキーム・配布リリースを通常版と分けて
+/// 共存・非干渉にする。共通コードをcherry-pickで
+/// 持ち込む時にこの切替が効く
 enum AppVariant {
     #if MUSIC_ONLY
     static let isMusicOnly = true
